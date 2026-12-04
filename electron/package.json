@@ -1,0 +1,15 @@
+{
+  "name": "zoikit-desktop",
+  "version": "0.4.0-alpha.1",
+  "private": true,
+  "description": "ZOIKit standalone Electron desktop shell for inZOI mod & Canvas preset management",
+  "type": "module",
+  "main": "main.mjs",
+  "scripts": {
+    "start": "electron .",
+    "dev": "electron ."
+  },
+  "devDependencies": {
+    "electron": "^35.0.0"
+  }
+}

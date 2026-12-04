@@ -16,6 +16,8 @@ venv/
 node_modules/
 frontend/dist/
 extension/dist/
+electron/dist/
+electron/out/
 *.tsbuildinfo
 
 # Logs & OS

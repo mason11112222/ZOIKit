@@ -204,11 +204,17 @@ ZOIKit/  (D:\Projects\ZOIKit)
 │       ├── api.ts / types.ts / App.tsx
 │       ├── components\ # Sidebar, TopBar, StatusBadge, ConfirmDialog
 │       └── pages\      # OverviewPage, LocalModsPage, BackupRepairPage, CanvasPresetsPage, SavesPage, MissingCenterPage, ProfilesPage, CurseForgeStorePage, CanvasCommunityPage, SettingsPage
-├── electron\       # [Phase 4 规划] Electron 独立桌面壳 + 内置 Canvas/CurseForge WebContentsView
+├── electron\       # Phase 4 Electron 独立桌面壳（M4.1 主进程/后端托管 + M4.2+ 内置 Canvas/CurseForge 视图）
+│   ├── main.mjs            # 窗口、原生标题栏、单实例锁、IPC 桥与优雅退出
+│   ├── preload.cjs         # contextBridge 最小化 window.desktopApi 暴露
+│   ├── backend-manager.mjs # FastAPI 端口复用/拉起、/api/health 探测与 taskkill 进程树清理
+│   ├── assets\icon.ico     # 多分辨率圆角 Windows 图标
+│   └── package.json        # Electron 桌面壳依赖与启动脚本
 ├── extension\      # [可选保留] 原方案 A+ 的 Chrome/Edge MV3 扩展（被 Electron 内置标签页替代）
 ├── vault\          # 本地永久安全库（可配置路径，不入 Git）
 ├── data\           # SQLite 数据库、settings.json 与 modstate 滚动备份（不入 Git）
-└── start.bat       # 本地开发/Web 模式一键启动脚本
+├── start.bat       # 本地开发/Web 模式一键启动脚本
+└── start-desktop.bat # Phase 4 Electron 桌面端一键启动脚本
 ```
 
 ### 4.1 常用开发与验证命令
@@ -277,6 +283,52 @@ ZOIKit/  (D:\Projects\ZOIKit)
 3. **本地 Canvas 预设按需直达原帖（替代批量抓取）**：
    - 因本地 `meta.json` 中的 `Author`（大量混搭预设写入 `UserCreated/Local`）和旧昵称快照不可靠，且 `canvas.playinzoi.com` 无公开 REST API，Web 模式下不在预设页展示易误导的作者/目录路径，也不做后台批量抓取；
    - 在 Phase 4 具备持久登录态的内置「Canvas 社区」视图后，于本地「Canvas 预设」详情抽屉按需提供 **「尝试在内置 Canvas 打开原帖」** 按钮（仅在用户主动点击时跳转 `https://canvas.playinzoi.com/en-US/canvas/<gal-id>`），兼顾可溯源性与零风控风险。
+
+#### 4.4 实施里程碑拆解（M4.1 – M4.5）
+依次交付 5 个可独立验收的里程碑，后续里程碑均以前序里程碑通过验收为前提：
+
+1. **M4.1 桌面壳骨架与 Python 后端生命周期托管**
+   - 新建 `electron/` 主进程（`main.mjs`、`preload.cjs`、`backend-manager.mjs`、`assets/icon.ico`、`package.json`）；
+   - 采用原生 Windows 标题栏（`frame: true`、`autoHideMenuBar: true`），零自绘拖拽区，彻底规避拖拽区与高 DPI 缩放兼容风险；
+   - 多分辨率圆角 `icon.ico` 用于窗口/任务栏；
+   - 后端托管策略：优先探测并复用已在 `18849` 端口运行且 `/api/health` 健康的后端；否则拉起 `.venv` uvicorn 并轮询 `/api/health` 探测就绪；
+   - 退出/异常时仅对自拉起进程树执行 `taskkill /T /F` 清理；
+   - `preload.cjs` 通过 `contextBridge` 暴露最小化 `window.desktopApi`（前端类型声明位于 `frontend/src/desktop.ts`），未检测到 `desktopApi` 时 Web 模式完全向后兼容；
+   - 根目录新增 `start-desktop.bat` 桌面端一键启动脚本。
+   - **验收**：双击 `start-desktop.bat` 打开窗口并加载前端；关闭窗口后 `18849` 无残留 Python 进程；浏览器 Web 模式功能不受影响。
+
+2. **M4.2 内置 Canvas 社区 `WebContentsView` + 持久登录与 OAuth 兼容**
+   - 使用 `session.fromPartition('persist:inzoi-web')` 会话，登录态跨重启持久；
+   - 切离「Canvas 社区」页时隐藏视图而不销毁以保活；
+   - 清洗 UA 去除 `Electron` 标识；
+   - OAuth 登录弹窗在同一 `persist:inzoi-web` 会话中打开；
+   - 前端通过 `ResizeObserver` 同步调用 `setBounds`；全局任意 React 浮层（弹窗/抽屉/下拉）开启时自动隐藏原生视图，关闭后恢复。
+   - **验收**：重启应用后 Canvas 仍保持登录；缩放窗口时视图与容器严格对齐；打开确认弹窗时视图不遮挡前端。
+
+3. **M4.3 `will-download` 下载拦截直通安全库**
+   - 监听 `will-download`，拦截内置网页中的 `.zip` / `.pak` 下载，直通安全库入库并触发前端自动刷新；
+   - 打通禁直链模组的下载流（下载完成后由本地 FastAPI 解压入库归位）。
+   - **验收**：内置页面下载的 Mod 自动出现在「本地模组」与安全库中，无需手动拖入。
+
+4. **M4.4 Canvas 作品前置 Mod 实时嗅探 + 右侧「前置依赖伴随栏」**
+   - 后端新增 `POST /api/canvas/check-dependencies`，接收嗅探到的 `ugc_id` 列表并返回已有/缺失清单；
+   - 在 M4.2 登录就绪后，先实测 1–2 个真实作品页的接口结构，再固化嗅探解析器与字段映射；
+   - 右侧 320px 可折叠「前置依赖伴随栏」提供「一键补齐缺失前置」与「一键启用前置」。
+   - **验收**：打开已知缺前置的 Canvas 作品页，伴随栏准确列出缺失项并一键补齐启用。
+
+5. **M4.5 本地「Canvas 预设」按需直达原帖 & 桌面端收尾验证**
+   - 在 `CanvasPresetsPage` 详情抽屉为 `gal-*` 预设提供「尝试在内置 Canvas 打开原帖」按钮；
+   - 完善桌面端外链行为（外部链接走系统浏览器）、补充单元测试与 Web/桌面双模式验收。
+   - **验收**：点击按钮能在内置 Canvas 打开对应作品页；外链不劫持主窗口；双模式测试全部通过。
+
+#### 4.5 关键风险与应对策略
+
+| 关键风险 | 应对策略 |
+| :--- | :--- |
+| **`WebContentsView` 遮挡 React 浮层** | 在 `App.tsx` 统一汇总弹窗/抽屉开启状态，有任意浮层打开即通过 IPC 通知主进程隐藏原生视图，关闭后自动恢复显示。 |
+| **Canvas 作品页真实接口字段未知** | M4.2 登录就绪后先抓包实测 1 个真实作品页响应结构，再实现 M4.4 嗅探解析器，禁止凭猜测硬编码字段。 |
+| **Krafton / Steam 登录风控** | 清洗 UA 去除 `Electron` 标识；OAuth 弹窗强制复用 `persist:inzoi-web` 会话；并保留外部浏览器回退入口。 |
+| **后端端口冲突与僵尸进程残留** | 仅对 Electron 自己拉起的 PID 在退出/异常时执行 `taskkill /T /F`；若检测到外部已运行的健康 `18849` 服务则直接复用而不误杀。 |
 
 ---
 

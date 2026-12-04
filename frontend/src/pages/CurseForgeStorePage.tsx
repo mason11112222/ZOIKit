@@ -5,6 +5,7 @@ import {
   Clock,
   Download,
   ExternalLink,
+  HelpCircle,
   ImageOff,
   KeyRound,
   Loader2,
@@ -565,7 +566,7 @@ export function CurseForgeStorePage({
   return (
     <div className="flex flex-col h-full overflow-hidden">
       {/* 顶部筛选与搜索工具栏 */}
-      <div className="px-8 py-4 border-b border-zinc-200/90 flex flex-col gap-3 shrink-0 bg-white">
+      <div className="relative z-30 px-8 py-4 border-b border-zinc-200/90 flex flex-col gap-3 shrink-0 bg-white">
         <div className="flex flex-wrap items-center justify-between gap-4">
           {/* 搜索框 */}
           <form
@@ -667,11 +668,55 @@ export function CurseForgeStorePage({
               </button>
             );
           })}
+
+          {/* 分类筛选说明问号悬浮卡 */}
+          <div className="relative group inline-flex items-center ml-0.5">
+            <button
+              type="button"
+              aria-label="查看分类筛选说明"
+              className="w-6 h-6 rounded-full flex items-center justify-center text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 transition-colors"
+            >
+              <HelpCircle className="w-4 h-4" />
+            </button>
+            <div className="pointer-events-none opacity-0 translate-y-1 group-hover:opacity-100 group-hover:translate-y-0 group-focus-within:opacity-100 group-focus-within:translate-y-0 transition-all duration-150 absolute left-1/2 -translate-x-1/2 top-full mt-2 z-40 w-[360px] rounded-xl bg-white border border-zinc-200/90 shadow-lg p-3.5 text-[12px] text-zinc-600 space-y-2.5">
+              <div className="font-semibold text-zinc-900">分类筛选说明（对应 CurseForge 官方分类）</div>
+              <div className="space-y-2 leading-relaxed">
+                <div className="flex items-start gap-2">
+                  <span className="w-1.5 h-1.5 rounded-full bg-zinc-400 mt-1.5 shrink-0" />
+                  <div>
+                    <span className="font-medium text-zinc-900">模组（Mod）：</span>
+                    常规玩法与内容扩展，涵盖玩法调整、汉化翻译、音效、载具与动作动画。
+                  </div>
+                </div>
+                <div className="flex items-start gap-2">
+                  <span className="w-1.5 h-1.5 rounded-full bg-zinc-400 mt-1.5 shrink-0" />
+                  <div>
+                    <span className="font-medium text-zinc-900">脚本模组（Script Mod）：</span>
+                    含脚本逻辑的深度功能或自定义界面（UI）模组，部分依赖前置框架且更易受游戏版本更新影响。
+                  </div>
+                </div>
+                <div className="flex items-start gap-2">
+                  <span className="w-1.5 h-1.5 rounded-full bg-zinc-400 mt-1.5 shrink-0" />
+                  <div>
+                    <span className="font-medium text-zinc-900">捏人（Create a Zoi）：</span>
+                    角色外观资产，包含发型、服装、配饰、妆容、眉眼毛发、纹身及角色/捏脸预设。
+                  </div>
+                </div>
+                <div className="flex items-start gap-2">
+                  <span className="w-1.5 h-1.5 rounded-full bg-zinc-400 mt-1.5 shrink-0" />
+                  <div>
+                    <span className="font-medium text-zinc-900">建造模式（Build Mode）：</span>
+                    建筑与家居物件，涵盖房屋结构、各房间家具摆件、户外装饰及地产/房间预设。
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
         </div>
       </div>
 
       {/* 主体：4–5 列卡片网格；详情以浮层滑出，永不挤压网格 */}
-      <div className="flex-1 overflow-y-auto p-6">
+      <div className="relative z-10 flex-1 overflow-y-auto p-6">
         {error && (
           <div className="mb-4 px-4 py-3 rounded-xl bg-rose-50 border border-rose-200/70 text-[12px] text-rose-700 flex items-center justify-between gap-3">
             <span>{error}</span>

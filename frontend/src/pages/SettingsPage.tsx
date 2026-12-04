@@ -1,4 +1,4 @@
-import { Eye, EyeOff, Minus, Plus } from 'lucide-react';
+import { Eye, EyeOff, HelpCircle, Minus, Plus } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import * as api from '../api';
 import { ToggleSwitch } from '../components/ConfirmDialog';
@@ -313,7 +313,41 @@ export function SettingsPage({
 
             {/* 安全库部署模式 */}
             <div className="flex flex-col gap-1.5 pt-1">
-              <label className="text-[13px] font-medium text-zinc-900">安全库防清空部署模式</label>
+              <div className="flex items-center gap-1.5">
+                <label className="text-[13px] font-medium text-zinc-900">安全库防清空部署模式</label>
+                {/* 部署模式说明问号悬浮卡 */}
+                <div className="relative group inline-flex items-center">
+                  <button
+                    type="button"
+                    aria-label="查看安全库防清空部署模式说明"
+                    className="w-6 h-6 rounded-full flex items-center justify-center text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 transition-colors"
+                  >
+                    <HelpCircle className="w-4 h-4" />
+                  </button>
+                  <div className="pointer-events-none opacity-0 translate-y-1 group-hover:opacity-100 group-hover:translate-y-0 group-focus-within:opacity-100 group-focus-within:translate-y-0 transition-all duration-150 absolute left-0 top-full mt-2 z-30 w-[360px] rounded-xl bg-white border border-zinc-200/90 shadow-lg p-3.5 text-[12px] text-zinc-600 space-y-2.5">
+                    <div className="font-semibold text-zinc-900">防清空部署模式说明</div>
+                    <div className="space-y-2 leading-relaxed">
+                      <div className="flex items-start gap-2">
+                        <span className="w-1.5 h-1.5 rounded-full bg-zinc-400 mt-1.5 shrink-0" />
+                        <div>
+                          <span className="font-medium text-zinc-900">Junction 目录映射（推荐）：</span>
+                          通过 Windows NTFS 目录联接将安全库直接映射到游戏独立模组目录，几乎不占双倍空间、部署秒级完成；要求安全库与游戏目录均位于本地 NTFS 磁盘（不支持部分非 NTFS 移动盘或网络共享盘）。
+                        </div>
+                      </div>
+                      <div className="flex items-start gap-2">
+                        <span className="w-1.5 h-1.5 rounded-full bg-zinc-400 mt-1.5 shrink-0" />
+                        <div>
+                          <span className="font-medium text-zinc-900">文件复制：</span>
+                          将安全库原件完整复制一份到游戏独立模组目录，兼容所有文件系统（含 exFAT、移动硬盘、网络共享盘等），但会占用双倍磁盘空间且大模组部署更耗时。
+                        </div>
+                      </div>
+                    </div>
+                    <div className="text-[11px] text-zinc-400 pt-2 border-t border-zinc-100 leading-relaxed">
+                      两种模式均部署至防清空独立目录，游戏内清理校验不会误删，且安全库原件始终保留。
+                    </div>
+                  </div>
+                </div>
+              </div>
               <div
                 className="inline-flex p-1 rounded-full bg-zinc-100 border border-zinc-200/80 w-fit"
                 role="group"
@@ -327,7 +361,7 @@ export function SettingsPage({
                       : 'text-zinc-600 hover:text-zinc-900'
                   }`}
                 >
-                  Junction 目录映射（推荐）
+                  Junction 目录映射
                 </button>
                 <button
                   type="button"
@@ -338,7 +372,7 @@ export function SettingsPage({
                       : 'text-zinc-600 hover:text-zinc-900'
                   }`}
                 >
-                  文件复制（跨盘兼容）
+                  文件复制
                 </button>
               </div>
             </div>
