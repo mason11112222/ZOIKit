@@ -1,6 +1,16 @@
-# ZOIKit
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./frontend/public/logo-mark-light.png" />
+    <source media="(prefers-color-scheme: light)" srcset="./frontend/public/logo-mark-dark.png" />
+    <img alt="ZOIKit" src="./frontend/public/logo-mark-dark.png" width="72" />
+  </picture>
+</p>
 
-inZOI 模组与预设管理器：防清空安全库、三源依赖扫描、全量模组启停工作台、CurseForge 原生在线商店与 Electron 桌面演进工具。
+<h1 align="center">ZOIKit</h1>
+
+<p align="center">
+  inZOI 模组与预设管理器：防清空安全库、三源依赖扫描、全量模组启停工作台、CurseForge 原生在线商店与 Electron 桌面演进工具。
+</p>
 
 ## 核心能力
 - **防清空安全库与修复中心**：将 Mod 原件保存在独立本地安全库，以防清空部署模式落盘至 `Documents\inZOI\Mods\`，彻底免疫游戏官方模组目录反复清空；支持一键修复、官方目录抢救备份、`modstate.json` 30 份滚动快照回滚、临时残骸清理与零引用孤儿清理。

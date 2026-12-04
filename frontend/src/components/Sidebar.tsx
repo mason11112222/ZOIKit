@@ -88,10 +88,10 @@ export function Sidebar({
             >
               {!logoError ? (
                 <img
-                  src="/logo.jpg"
+                  src="/logo.png"
                   alt="ZOIKit"
                   onError={() => setLogoError(true)}
-                  className="w-8 h-8 rounded-lg object-cover border border-zinc-200/80 shrink-0 bg-white"
+                  className="w-8 h-8 rounded-lg object-cover shrink-0 bg-zinc-900"
                 />
               ) : (
                 <div className="w-8 h-8 rounded-lg bg-zinc-900 text-white flex items-center justify-center shrink-0">

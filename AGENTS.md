@@ -127,14 +127,16 @@
   - 待修复/告警：`amber-50/40` 底 + `amber-200/80` 框 + `amber-700` 文 / `amber-600` 按钮
   - 缺失/高危：`rose-50` 底 + `rose-600` 文
 
-### 3.2 三份候选品牌图标评估与分工留档
-工作区根目录存有三张 Gemini 生成的 Z 字品牌图标，评估与推荐用途如下：
+### 3.2 品牌图标定稿与资产分工
+采用黑白极简几何 `Z` 字标体系（与 `#FAFAFA` / `#FFFFFF` / `#18181B` 界面风格完全统一），统一基于无残痕原图 `Gemini_Generated_Image_1m5p0x1m5p0x1m5p.jpg` 派生无损透明与实底 PNG：
 
-| 图标文件 | 视觉特征 | 评价与推荐用途 |
+| 资产 / 原图文件 | 视觉特征 | 用途 |
 | :--- | :--- | :--- |
-| `Gemini_Generated_Image_2ktsyu2ktsyu2kts.jpg` | 白底，上下两段带**天蓝 → 浅青 → 薄荷绿**丝滑斜向渐变 | **【主选 · 应用内 Logo】** 视觉通透现代，适合放入左上角 `w-8 h-8 rounded-lg` 品牌徽章（或与极简碳黑 `Z` 徽章二选一）以及文档品牌图。 |
-| `Gemini_Generated_Image_8a853u8a853u8a85.jpg` | 深海军蓝底（`#0A1F38`），上天蓝、下薄荷绿高对比色块 | **【优选 · 桌面端 `.ico` / 任务栏图标】** 在 Windows 浅色/深色任务栏、桌面快捷方式与托盘小图标场景下轮廓极清晰、辨识度最高，用于 Phase 4 Electron 打包应用图标。 |
-| `Gemini_Generated_Image_cgqt4vcgqt4vcgqt.jpg` | 白底，纯色扁平天蓝 + 薄荷绿双块 | **【备选 · 极简/小尺寸场景】** 适合作为极小尺寸 Favicon 或单色/扁平印刷衍生素材。 |
+| `frontend/public/logo.png`（源：`Gemini_Generated_Image_1m5p0x1m5p0x1m5p.jpg`） | **碳黑底（`#18181B`）+ 纯白几何 Z** | **【主选 · 应用内徽章 & 桌面 `.ico`】** 用于侧边栏左上角 `w-8 h-8 rounded-lg` 品牌徽章，以及 Phase 4 Electron 窗口/任务栏/安装包 `.ico`。 |
+| `frontend/public/favicon-light.png` / `favicon-dark.png` | **透明底 `#18181B` / `#FFFFFF` 单色 Z**（`64×64`） | **【自适应 Favicon & 托盘标】** 按系统 `prefers-color-scheme` 自动切换浅/深色浏览器标签页图标；Phase 5 可复用于 Windows 系统托盘图标。 |
+| `frontend/public/logo-mark-dark.png` / `logo-mark-light.png` | **透明底 `#18181B` / `#FFFFFF` 单色 Z**（`256×256`） | **【文档与水印标】** 用于 GitHub `README.md` 双主题自适应抬头与页面空状态品牌水印。 |
+| `Gemini_Generated_Image_hl36wbhl36wbhl36.jpg`（本地存档） | 白底纯黑 Z（右下圆弧外缘有轻微擦痕） | 已由 `1m5p0x` 亮度通道反色生成更干净的透明单色 PNG 替代，原图仅留存本地不入库。 |
+| 早期彩色渐变候选（`2ktsyu` / `8a853u` / `cgqt4v`） | 天蓝 → 薄荷绿渐变/色块版 | 仅作本地历史候选留档（已写入 `.gitignore`）。 |
 
 ### 3.3 侧边栏信息架构与页面职责划分（对齐 `overview_new.html`）
 
@@ -159,7 +161,7 @@
 │  └─ 备份与修复    [待修复] │  ← 安全库一键修复/游戏官方模组目录抢救备份/快照回滚/孤儿清理
 │                           │
 │  关于项目                  │
-│  └─ GitHub 仓库      [↗]  │  ← 保留入口（Phase 3 完成后建立远程仓库并填入正式链接）
+│  └─ GitHub 仓库      [↗]  │  ← 指向 https://github.com/mason11112222/ZOIKit
 │                           │
 ├───────────────────────────┤  ← 固定在侧边栏底部
 │  ● 游戏未运行  |  ● 监听中 │  ← 白色卡片状态条（点击可快捷开关 Downloads 监听）
@@ -196,7 +198,7 @@ ZOIKit/  (D:\Projects\ZOIKit)
 │   ├── profiles.py     # modstate.json 多配置集、差异预览、.pak 联动与孤儿清理
 │   └── tests\          # pytest 自动化测试（test_phase1.py, test_phase2.py, test_phase3.py）
 ├── frontend\       # React 19 + Vite 6 + Tailwind CSS 4 + TypeScript 管理面板 (zoikit-frontend)
-│   ├── public\logo.jpg # 应用内品牌图标
+│   ├── public\         # 黑白极简品牌图标（logo.png、logo-mark-*.png、favicon-*.png）
 │   └── src\
 │       ├── api.ts / types.ts / App.tsx
 │       ├── components\ # Sidebar, TopBar, StatusBadge, ConfirmDialog
@@ -250,7 +252,7 @@ ZOIKit/  (D:\Projects\ZOIKit)
 > 本阶段将 ZOIKit 升级为独立桌面应用，直接替代/超越原 Phase 3 浏览器扩展方案。
 
 #### 4.1 Electron 主进程与后端生命周期管理（`electron/`）
-- **应用图标**：采用 `Gemini_Generated_Image_8a853u8a853u8a85.jpg`（深海军蓝底版）生成高对比 `.ico` 作为 Windows 窗口/任务栏/安装包图标。
+- **应用图标**：基于 `frontend/public/logo.png`（碳黑 `#18181B` 底 + 纯白几何 Z，源 `Gemini_Generated_Image_1m5p0x1m5p0x1m5p.jpg`）生成圆角多分辨率 `.ico` 作为 Windows 窗口/任务栏/安装包图标。
 - **后端拉起**：开发与自用阶段直接拉起本机 `.venv\Scripts\python.exe -m uvicorn backend.app:app --host 127.0.0.1 --port <port>`；独立发布版拉起打包后的侧车可执行文件。
 - **就绪探测与优雅退出**：轮询 `GET /api/health` 就绪后再展示主界面；窗口退出或应用崩溃时调用 `taskkill /pid <pid> /T /F` 强制清理整个后端进程树，严禁残留僵尸进程。
 - **窗口与导航集成**：主渲染进程加载现有 React 前端，通过 `preload` 暴露最小化 IPC API（`window.desktopApi`），保持 Web 版向后兼容（未检测到 `desktopApi` 时自动降级）。
