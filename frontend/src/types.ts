@@ -23,6 +23,24 @@ export type DownloadTaskState =
 
 export type ProfileCreateMode = 'current' | 'main_save' | 'vanilla';
 
+export type NavTab =
+  | 'overview'
+  | 'canvas-community'
+  | 'curseforge'
+  | 'local-mods'
+  | 'canvas-presets'
+  | 'saves'
+  | 'missing'
+  | 'profiles'
+  | 'backup-repair'
+  | 'settings';
+
+export interface HealthResponse {
+  status: string;
+  version: string;
+  game_running: boolean;
+}
+
 export interface SettingsPublic {
   inzoi_docs: string;
   cfcore_dir: string;
@@ -37,6 +55,10 @@ export interface SettingsPublic {
   main_save_id: string;
   active_profile_id: string;
   watcher_enabled: boolean;
+  game_executable: string;
+  download_concurrency: number;
+  prelaunch_check_enabled: boolean;
+  lock_writes_when_running: boolean;
 }
 
 export interface SettingsUpdate {
@@ -50,6 +72,10 @@ export interface SettingsUpdate {
   main_save_id?: string;
   active_profile_id?: string;
   watcher_enabled?: boolean;
+  game_executable?: string;
+  download_concurrency?: number;
+  prelaunch_check_enabled?: boolean;
+  lock_writes_when_running?: boolean;
 }
 
 export interface GhostLibraryEntry {
@@ -129,6 +155,8 @@ export interface ModRecord {
   validated_game_version: string;
   validated_mod_version: string;
   validation_error: string;
+  kind: VaultItemKind;
+  enable_on_lobby: boolean;
 }
 
 export interface VaultItemRecord {
@@ -183,6 +211,7 @@ export interface HealthSummary {
   compat_warning_count: number;
   orphan_vault_count: number;
   direct_downloadable_missing_count: number;
+  game_running: boolean;
 }
 
 export interface ScanSnapshot {
@@ -193,6 +222,35 @@ export interface ScanSnapshot {
   presets: PresetRecord[];
   mods: ModRecord[];
   vault_items: VaultItemRecord[];
+  game_running: boolean;
+}
+
+export interface ModStateBatchItem {
+  project_name: string;
+  enabled?: boolean | null;
+  load_order?: number | null;
+  enable_on_lobby?: boolean | null;
+}
+
+export interface ModStateResult {
+  project_name: string;
+  enabled: boolean;
+  load_order: number;
+  enable_on_lobby: boolean;
+  kind: VaultItemKind;
+  deployed: boolean | null;
+}
+
+export interface ModStateBatchResult {
+  updated_count: number;
+  items: ModStateResult[];
+  backup_path: string | null;
+}
+
+export interface IngestLocalResult {
+  ingested_count: number;
+  skipped_count: number;
+  ingested_projects: string[];
 }
 
 export interface BackupRecord {
@@ -200,6 +258,17 @@ export interface BackupRecord {
   path: string;
   created_at: string;
   size_bytes: number;
+}
+
+export interface BackupRestoreResult {
+  filename: string;
+  restored_mods: number;
+  backup_path: string | null;
+}
+
+export interface TempCleanupResult {
+  removed_count: number;
+  removed: string[];
 }
 
 export interface RestoreResult {
@@ -317,6 +386,15 @@ export interface ProfileApplyResult {
   backup_path: string | null;
 }
 
+export interface ProfileDiffResult {
+  profile_id: string;
+  name: string;
+  to_enable: string[];
+  to_disable: string[];
+  unchanged_enabled: number;
+  unchanged_disabled: number;
+}
+
 export interface OrphanCleanupRequest {
   item_ids?: string[] | null;
   undeploy?: boolean;
@@ -329,4 +407,91 @@ export interface OrphanCleanupResult {
   removed_items: string[];
   skipped_referenced: string[];
   dry_run: boolean;
+}
+
+export interface LaunchGameResult {
+  launched: boolean;
+  method: string;
+  target: string;
+  restored_count: number;
+  message: string;
+}
+
+export interface CurseForgeCategory {
+  id: number;
+  name: string;
+  slug: string;
+  class_id: number | null;
+  parent_category_id: number | null;
+  is_class: boolean;
+  icon_url: string | null;
+}
+
+export interface CurseForgeCategoriesResponse {
+  categories: CurseForgeCategory[];
+  api_key_configured: boolean;
+  cached: boolean;
+  error: string | null;
+}
+
+export interface CurseForgeStoreMod {
+  ugc_id: number;
+  name: string;
+  slug: string;
+  summary: string;
+  author: string;
+  thumbnail_url: string | null;
+  website_url: string;
+  download_count: number;
+  date_modified: string;
+  date_released: string;
+  categories: string[];
+  primary_category: string;
+  allow_mod_distribution: boolean | null;
+  latest_file_id: number | null;
+  latest_file_name: string | null;
+  latest_file_size: number | null;
+  latest_file_date: string | null;
+  download_url: string | null;
+  game_versions: string[];
+  dependencies: number[];
+}
+
+export interface CurseForgeSearchResponse {
+  items: CurseForgeStoreMod[];
+  index: number;
+  page_size: number;
+  result_count: number;
+  total_count: number;
+  api_key_configured: boolean;
+  cached: boolean;
+  error: string | null;
+}
+
+export interface CurseForgeModFile {
+  file_id: number;
+  display_name: string;
+  file_name: string;
+  file_date: string;
+  file_length: number;
+  download_url: string | null;
+  game_versions: string[];
+  dependencies: number[];
+  release_type: number;
+}
+
+export interface CurseForgeModDetail {
+  mod: CurseForgeStoreMod;
+  description_html: string;
+  files: CurseForgeModFile[];
+  screenshots: string[];
+  cached: boolean;
+  error: string | null;
+}
+
+export interface CurseForgeTestResult {
+  ok: boolean;
+  api_key_configured: boolean;
+  categories_count: number;
+  message: string;
 }

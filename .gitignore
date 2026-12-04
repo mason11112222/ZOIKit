@@ -22,3 +22,7 @@ extension/dist/
 *.log
 .DS_Store
 Thumbs.db
+
+# Local design drafts & candidate brand assets
+.stitch/
+Gemini_Generated_Image_*.jpg

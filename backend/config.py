@@ -116,4 +116,8 @@ def to_public_settings(paths: RuntimePaths, settings: AppSettings) -> SettingsPu
         resolved_downloads_dir=str(resolve_downloads_dir(settings)),
         watcher_enabled=settings.watcher_enabled,
         active_profile_id=settings.active_profile_id,
+        game_executable=settings.game_executable,
+        download_concurrency=settings.download_concurrency,
+        prelaunch_check_enabled=settings.prelaunch_check_enabled,
+        lock_writes_when_running=settings.lock_writes_when_running,
     )

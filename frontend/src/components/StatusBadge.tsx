@@ -1,151 +1,156 @@
+import { AlertTriangle, CheckCircle2, ShieldAlert, ShieldCheck, XCircle } from 'lucide-react';
 import type { CompatStatus, ModPresence, PresetHealth } from '../types';
 
-export interface BadgeTone {
-  label: string;
-  className: string;
-  dotClassName: string;
-}
-
-const TONE_CLASSES: Record<string, string> = {
-  emerald: 'border-[#3FB984]/30 bg-[#3FB984]/10 text-[#3FB984]',
-  amber: 'border-[#E5A93B]/30 bg-[#E5A93B]/10 text-[#E5A93B]',
-  rose: 'border-[#E05A5A]/30 bg-[#E05A5A]/10 text-[#E05A5A]',
-  sky: 'border-[#5AB0E0]/30 bg-[#5AB0E0]/10 text-[#5AB0E0]',
-  muted: 'border-white/10 bg-white/[0.04] text-[#949BA8]',
-};
-
-const DOT_CLASSES: Record<string, string> = {
-  emerald: 'bg-[#3FB984]',
-  amber: 'bg-[#E5A93B]',
-  rose: 'bg-[#E05A5A]',
-  sky: 'bg-[#5AB0E0]',
-  muted: 'bg-[#E05A5A]/50',
-};
-
-const BASE_CLASS =
-  'inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2 py-0.5 text-[11px] font-medium leading-4';
-
-const badgeClass = (tone: string): string => TONE_CLASSES[tone] ?? TONE_CLASSES.muted;
-const dotClass = (tone: string): string => DOT_CLASSES[tone] ?? DOT_CLASSES.muted;
-
-export function Badge({ label, tone }: { label: string; tone: string }) {
-  return (
-    <span className={`${BASE_CLASS} ${badgeClass(tone)}`}>
-      <span className={`size-1.5 rounded-full ${dotClass(tone)}`} />
-      <span>{label}</span>
-    </span>
-  );
-}
-
-const PRESENCE_TONES: Record<ModPresence, string> = {
-  vault_deployed: 'emerald',
-  vault_only: 'amber',
-  unmanaged_only: 'sky',
-  managed_at_risk: 'rose',
-  missing: 'muted',
-};
-
-const PRESENCE_LABELS: Record<ModPresence, string> = {
-  vault_deployed: 'Vault 已护',
-  vault_only: '待自愈恢复',
-  unmanaged_only: '非托管未入库',
-  managed_at_risk: '88849 高危',
-  missing: '缺失',
-};
-
-const PRESENCE_MAP: Record<ModPresence, BadgeTone> = Object.fromEntries(
-  (Object.keys(PRESENCE_LABELS) as ModPresence[]).map((presence) => [
-    presence,
-    { label: PRESENCE_LABELS[presence], className: badgeClass(PRESENCE_TONES[presence]), dotClassName: dotClass(PRESENCE_TONES[presence]) },
-  ]),
-) as Record<ModPresence, BadgeTone>;
-
-const HEALTH_TONES: Record<PresetHealth, string> = {
-  complete: 'emerald',
-  deferred: 'amber',
-  missing_mods: 'rose',
-  missing_assets: 'rose',
-};
-
-const HEALTH_LABELS: Record<PresetHealth, string> = {
-  complete: '已完整',
-  deferred: '暂缓缺件',
-  missing_mods: '缺 Mod',
-  missing_assets: '缺贴图/3D',
-};
-
-const HEALTH_MAP: Record<PresetHealth, BadgeTone> = Object.fromEntries(
-  (Object.keys(HEALTH_LABELS) as PresetHealth[]).map((health) => [
-    health,
-    { label: HEALTH_LABELS[health], className: badgeClass(HEALTH_TONES[health]), dotClassName: dotClass(HEALTH_TONES[health]) },
-  ]),
-) as Record<PresetHealth, BadgeTone>;
-
-const UNKNOWN_TONE: BadgeTone = {
-  label: '未知',
-  className: badgeClass('muted'),
-  dotClassName: dotClass('muted'),
-};
-
-function Tag({ tone }: { tone: BadgeTone }) {
-  return (
-    <span className={`${BASE_CLASS} ${tone.className}`}>
-      <span className={`size-1.5 rounded-full ${tone.dotClassName}`} />
-      <span className="tabular-nums">{tone.label}</span>
-    </span>
-  );
-}
-
-export function ModPresenceBadge({ presence }: { presence: ModPresence }) {
-  return <Tag tone={PRESENCE_MAP[presence] ?? UNKNOWN_TONE} />;
-}
-
-export function PresetHealthBadge({
-  health,
-  missingCount,
+export function PresenceBadge({
+  presence,
+  kind,
 }: {
-  health: PresetHealth;
-  missingCount?: number;
+  presence: ModPresence;
+  kind?: 'mod_dir' | 'pak';
 }) {
-  const tone = HEALTH_MAP[health] ?? UNKNOWN_TONE;
-  const label = health === 'missing_mods' ? `缺 ${missingCount ?? ''} 个 Mod` : tone.label;
-  return <Tag tone={{ ...tone, label }} />;
+  if (kind === 'pak' && presence !== 'missing') {
+    return (
+      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white border border-zinc-200 text-zinc-800 text-[11px] font-medium">
+        .pak 实体控制
+      </span>
+    );
+  }
+  switch (presence) {
+    case 'vault_deployed':
+      return (
+        <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-zinc-100 text-zinc-700 text-[11px] font-medium">
+          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+          已备份 · 防清空部署
+        </span>
+      );
+    case 'vault_only':
+      return (
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200/80 text-amber-700 text-[11px] font-medium">
+          已备份 · 待修复
+        </span>
+      );
+    case 'unmanaged_only':
+      return (
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-zinc-100 text-zinc-600 text-[11px] font-medium">
+          未备份（独立目录）
+        </span>
+      );
+    case 'managed_at_risk':
+      return (
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-50 text-rose-600 text-[11px] font-medium">
+          游戏官方模组目录
+        </span>
+      );
+    case 'missing':
+      return (
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-50 text-rose-600 text-[11px] font-medium">
+          缺失
+        </span>
+      );
+  }
 }
 
-const COMPAT_MAP: Record<Exclude<CompatStatus, 'ok' | 'unknown'>, BadgeTone> = {
-  game_mismatch: {
-    label: '版本不匹配',
-    className: 'border-[#E5A93B]/30 bg-[#E5A93B]/10 text-[#E5A93B]',
-    dotClassName: 'bg-[#E5A93B]',
-  },
-  validation_error: {
-    label: '校验异常',
-    className: 'border-[#E05A5A]/30 bg-[#E05A5A]/10 text-[#E05A5A]',
-    dotClassName: 'bg-[#E05A5A]',
-  },
-};
-
-export function CompatStatusBadge({
+export function CompatBadge({
   status,
   validatedGameVersion,
   validationError,
+  kind,
 }: {
   status: CompatStatus;
   validatedGameVersion?: string;
   validationError?: string;
+  kind?: 'mod_dir' | 'pak';
 }) {
-  if (status !== 'game_mismatch' && status !== 'validation_error') return null;
-  const tone = COMPAT_MAP[status];
-  const title =
-    status === 'game_mismatch'
-      ? validatedGameVersion
-        ? `验证于游戏版本 ${validatedGameVersion}`
-        : '与当前游戏版本不一致'
-      : validationError || 'modstate.json 报告校验错误';
-  return (
-    <span className={`${BASE_CLASS} ${tone.className}`} title={title}>
-      <span className={`size-1.5 rounded-full ${tone.dotClassName}`} />
-      <span>{tone.label}</span>
-    </span>
+  if (kind === 'pak') {
+    return <span className="text-[12px] text-zinc-500">传统 .pak</span>;
+  }
+  switch (status) {
+    case 'ok': {
+      const shortVer = validatedGameVersion ? validatedGameVersion.split('.')[0] : '';
+      return (
+        <span
+          className="inline-flex items-center gap-1.5 text-[12px] text-emerald-700 tabular-nums"
+          title={validatedGameVersion ? `已验证游戏版本：${validatedGameVersion}` : '已验证兼容'}
+        >
+          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
+          <span>{shortVer ? `已验证 ${shortVer}` : '已验证'}</span>
+        </span>
+      );
+    }
+    case 'game_mismatch':
+      return (
+        <span
+          className="inline-flex items-center gap-1 text-[12px] text-amber-700"
+          title={validatedGameVersion ? `校验版本：${validatedGameVersion}` : '游戏版本较旧'}
+        >
+          <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+          <span>版本较旧</span>
+        </span>
+      );
+    case 'validation_error':
+      return (
+        <span
+          className="inline-flex items-center gap-1 text-[12px] text-rose-600"
+          title={validationError || '游戏校验警告'}
+        >
+          <AlertTriangle className="w-3.5 h-3.5 text-rose-500 shrink-0" />
+          <span>校验警告</span>
+        </span>
+      );
+    default:
+      return <span className="text-[12px] text-zinc-400">—</span>;
+  }
+}
+
+export function PresetHealthBadge({
+  health,
+  missingModsCount,
+}: {
+  health: PresetHealth;
+  missingModsCount?: number;
+}) {
+  switch (health) {
+    case 'complete':
+      return (
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200/60 text-[11px] font-medium">
+          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+          完整
+        </span>
+      );
+    case 'deferred':
+      return (
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 border border-amber-200/80 text-[11px] font-medium">
+          <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
+          暂缓
+        </span>
+      );
+    case 'missing_mods':
+      return (
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-50 text-rose-600 border border-rose-200/70 text-[11px] font-medium">
+          <span className="w-1.5 h-1.5 rounded-full bg-rose-500" />
+          {missingModsCount ? `缺 ${missingModsCount} 个模组` : '缺失模组'}
+        </span>
+      );
+    case 'missing_assets':
+      return (
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 border border-amber-200/80 text-[11px] font-medium">
+          <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
+          缺贴图/3D
+        </span>
+      );
+  }
+}
+
+export function HealthIcon({ ok }: { ok: boolean }) {
+  return ok ? (
+    <ShieldCheck className="w-5 h-5 text-emerald-600" />
+  ) : (
+    <ShieldAlert className="w-5 h-5 text-amber-600" />
   );
+}
+
+export function ToastIcon({ tone }: { tone: 'info' | 'success' | 'error' }) {
+  if (tone === 'success') return <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />;
+  if (tone === 'error') return <XCircle className="w-4 h-4 text-rose-400 shrink-0" />;
+  return <AlertTriangle className="w-4 h-4 text-zinc-300 shrink-0" />;
 }

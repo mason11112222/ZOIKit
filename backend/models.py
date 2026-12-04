@@ -57,6 +57,10 @@ class AppSettings(BaseModel):
     downloads_dir: str = ""
     watcher_enabled: bool = False
     active_profile_id: str = ""
+    game_executable: str = ""
+    download_concurrency: int = Field(default=4, ge=1, le=8)
+    prelaunch_check_enabled: bool = True
+    lock_writes_when_running: bool = True
 
 
 class SettingsUpdate(BaseModel):
@@ -70,6 +74,10 @@ class SettingsUpdate(BaseModel):
     downloads_dir: str | None = None
     watcher_enabled: bool | None = None
     active_profile_id: str | None = None
+    game_executable: str | None = None
+    download_concurrency: int | None = Field(default=None, ge=1, le=8)
+    prelaunch_check_enabled: bool | None = None
+    lock_writes_when_running: bool | None = None
 
 
 class SettingsPublic(BaseModel):
@@ -86,6 +94,10 @@ class SettingsPublic(BaseModel):
     resolved_downloads_dir: str = ""
     watcher_enabled: bool = False
     active_profile_id: str = ""
+    game_executable: str = ""
+    download_concurrency: int = 4
+    prelaunch_check_enabled: bool = True
+    lock_writes_when_running: bool = True
 
 
 class CurseForgeMeta(BaseModel):
@@ -181,6 +193,8 @@ class ModRecord(BaseModel):
     validated_game_version: str = ""
     validated_mod_version: str = ""
     validation_error: str = ""
+    kind: VaultItemKind = VaultItemKind.mod_dir
+    enable_on_lobby: bool = False
 
 
 class VaultItemRecord(BaseModel):
@@ -235,6 +249,7 @@ class HealthSummary(BaseModel):
     compat_warning_count: int = 0
     orphan_vault_count: int = 0
     direct_downloadable_missing_count: int = 0
+    game_running: bool = False
 
 
 class ScanSnapshot(BaseModel):
@@ -245,11 +260,13 @@ class ScanSnapshot(BaseModel):
     presets: list[PresetRecord]
     mods: list[ModRecord]
     vault_items: list[VaultItemRecord]
+    game_running: bool = False
 
 
 class ModStatePatch(BaseModel):
     enabled: bool | None = None
     load_order: int | None = None
+    enable_on_lobby: bool | None = None
 
 
 class BackupRecord(BaseModel):
@@ -400,3 +417,162 @@ class OrphanCleanupResult(BaseModel):
     removed_items: list[str] = Field(default_factory=list)
     skipped_referenced: list[str] = Field(default_factory=list)
     dry_run: bool = False
+
+
+class ModStateBatchItem(BaseModel):
+    project_name: str
+    enabled: bool | None = None
+    load_order: int | None = None
+    enable_on_lobby: bool | None = None
+
+
+class ModStateBatchRequest(BaseModel):
+    items: list[ModStateBatchItem] = Field(default_factory=list)
+
+
+class ModStateResult(BaseModel):
+    project_name: str
+    enabled: bool
+    load_order: int
+    enable_on_lobby: bool = False
+    kind: VaultItemKind = VaultItemKind.mod_dir
+    deployed: bool | None = None
+
+
+class ModStateBatchResult(BaseModel):
+    updated_count: int
+    items: list[ModStateResult] = Field(default_factory=list)
+    backup_path: str | None = None
+
+
+class IngestLocalRequest(BaseModel):
+    project_names: list[str] = Field(default_factory=list)
+
+
+class IngestLocalResult(BaseModel):
+    ingested_count: int
+    skipped_count: int
+    ingested_projects: list[str] = Field(default_factory=list)
+
+
+class BackupRestoreRequest(BaseModel):
+    filename: str
+
+
+class BackupRestoreResult(BaseModel):
+    filename: str
+    restored_mods: int
+    backup_path: str | None = None
+
+
+class TempCleanupResult(BaseModel):
+    removed_count: int
+    removed: list[str] = Field(default_factory=list)
+
+
+class ProfileDiffResult(BaseModel):
+    profile_id: str
+    name: str
+    to_enable: list[str] = Field(default_factory=list)
+    to_disable: list[str] = Field(default_factory=list)
+    unchanged_enabled: int = 0
+    unchanged_disabled: int = 0
+
+
+class LaunchGameRequest(BaseModel):
+    auto_restore: bool = False
+
+
+class LaunchGameResult(BaseModel):
+    launched: bool
+    method: str
+    target: str
+    restored_count: int = 0
+    message: str = ""
+
+
+class OpenPathRequest(BaseModel):
+    path: str
+
+
+class CurseForgeCategory(BaseModel):
+    id: int
+    name: str
+    slug: str = ""
+    class_id: int | None = None
+    parent_category_id: int | None = None
+    is_class: bool = False
+    icon_url: str | None = None
+
+
+class CurseForgeCategoriesResponse(BaseModel):
+    categories: list[CurseForgeCategory] = Field(default_factory=list)
+    api_key_configured: bool = False
+    cached: bool = False
+    error: str | None = None
+
+
+class CurseForgeStoreMod(BaseModel):
+    ugc_id: int
+    name: str
+    slug: str = ""
+    summary: str = ""
+    author: str = ""
+    thumbnail_url: str | None = None
+    website_url: str = ""
+    download_count: int = 0
+    date_modified: str = ""
+    date_released: str = ""
+    categories: list[str] = Field(default_factory=list)
+    primary_category: str = ""
+    allow_mod_distribution: bool | None = None
+    latest_file_id: int | None = None
+    latest_file_name: str | None = None
+    latest_file_size: int | None = None
+    latest_file_date: str | None = None
+    download_url: str | None = None
+    game_versions: list[str] = Field(default_factory=list)
+    dependencies: list[int] = Field(default_factory=list)
+
+
+class CurseForgeSearchResponse(BaseModel):
+    items: list[CurseForgeStoreMod] = Field(default_factory=list)
+    index: int = 0
+    page_size: int = 24
+    result_count: int = 0
+    total_count: int = 0
+    api_key_configured: bool = False
+    cached: bool = False
+    error: str | None = None
+
+
+class CurseForgeModFile(BaseModel):
+    file_id: int
+    display_name: str = ""
+    file_name: str = ""
+    file_date: str = ""
+    file_length: int = 0
+    download_url: str | None = None
+    game_versions: list[str] = Field(default_factory=list)
+    dependencies: list[int] = Field(default_factory=list)
+    release_type: int = 1
+
+
+class CurseForgeModDetail(BaseModel):
+    mod: CurseForgeStoreMod
+    description_html: str = ""
+    files: list[CurseForgeModFile] = Field(default_factory=list)
+    screenshots: list[str] = Field(default_factory=list)
+    cached: bool = False
+    error: str | None = None
+
+
+class CurseForgeInstallRequest(BaseModel):
+    file_id: int | None = None
+
+
+class CurseForgeTestResult(BaseModel):
+    ok: bool
+    api_key_configured: bool
+    categories_count: int = 0
+    message: str = ""

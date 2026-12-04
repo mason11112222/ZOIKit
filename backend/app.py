@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import threading
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -16,30 +16,58 @@ from backend.config import (
     RuntimePaths,
     default_runtime_paths,
     load_settings,
+    resolve_downloads_dir,
+    resolve_vault_dir,
     to_public_settings,
     update_settings,
 )
-from backend.curseforge import sync_curseforge_metadata
+from backend.curseforge import (
+    CurseForgeProxyCache,
+    fetch_cf_categories,
+    fetch_cf_mod_detail,
+    search_cf_mods,
+    store_mod_to_cf_meta,
+    sync_curseforge_metadata,
+    test_cf_connection,
+)
 from backend.db import Database
 from backend.downloader import DownloadManager
+from backend.game import is_game_running, launch_game, open_allowed_path
 from backend.models import (
     BackupRecord,
+    BackupRestoreRequest,
+    BackupRestoreResult,
+    CurseForgeCategoriesResponse,
+    CurseForgeInstallRequest,
+    CurseForgeModDetail,
+    CurseForgeModFile,
+    CurseForgeSearchResponse,
     CurseForgeSyncRequest,
     CurseForgeSyncResult,
+    CurseForgeTestResult,
     DownloadBatchStatus,
     DownloadStartRequest,
     DownloadStatusResponse,
+    IngestLocalRequest,
+    IngestLocalResult,
+    LaunchGameRequest,
+    LaunchGameResult,
     ModProfileRecord,
+    ModStateBatchRequest,
+    ModStateBatchResult,
     ModStatePatch,
+    OpenPathRequest,
     OrphanCleanupRequest,
     OrphanCleanupResult,
     ProfileApplyResult,
     ProfileCreateRequest,
+    ProfileDiffResult,
     RescueResult,
     RestoreResult,
     ScanSnapshot,
     SettingsPublic,
     SettingsUpdate,
+    TempCleanupResult,
     VaultItemRecord,
     WatcherHintRecord,
     WatcherHintRequest,
@@ -51,7 +79,7 @@ from backend.scanner import collect_known_local_meta, resolve_preset_thumbnail, 
 from backend.vault import VaultManager
 from backend.watcher import DownloadsWatcher
 
-APP_VERSION = "0.2.0"
+APP_VERSION = "0.3.0"
 CORS_ALLOW_ORIGINS = (
     "http://127.0.0.1:5173",
     "http://localhost:5173",
@@ -119,9 +147,14 @@ class _AppState:
         root_dir: Path | None,
         cf_transport: httpx.AsyncBaseTransport | None,
         download_transport: httpx.BaseTransport | None = None,
+        game_running_checker: Callable[[], bool] | None = None,
+        game_launcher: Callable[[str], LaunchGameResult] | None = None,
     ) -> None:
         self.paths: RuntimePaths = default_runtime_paths(root_dir)
         self.cf_transport = cf_transport
+        self.cf_proxy_cache = CurseForgeProxyCache()
+        self._game_running_checker = game_running_checker or is_game_running
+        self._game_launcher = game_launcher or launch_game
         self.cache = _SnapshotCache()
         self._vault_managers: dict[str, VaultManager] = {}
         self._vault_lock = threading.RLock()
@@ -170,8 +203,20 @@ class _AppState:
                 self._vault_managers = {key: manager}
             return manager
 
+    def is_game_running(self) -> bool:
+        """安全调用注入的游戏进程检测器：任何异常都视为游戏未运行。"""
+        try:
+            return bool(self._game_running_checker())
+        except Exception:
+            return False
+
     def _scan(self) -> ScanSnapshot:
-        return scan_workspace(self.paths, load_settings(self.paths), self.db)
+        return scan_workspace(
+            self.paths,
+            load_settings(self.paths),
+            self.db,
+            game_running=self.is_game_running(),
+        )
 
     def current_snapshot(self) -> ScanSnapshot:
         snapshot = self.cache.get()
@@ -211,8 +256,12 @@ def _resolve_static_file(dist: Path, relative: str) -> Path | None:
 
 def _register_shell_routes(application: FastAPI, state: _AppState) -> None:
     @application.get("/api/health")
-    def health() -> dict[str, str]:
-        return {"status": "ok", "version": APP_VERSION}
+    def health() -> dict[str, object]:
+        return {
+            "status": "ok",
+            "version": APP_VERSION,
+            "game_running": state.is_game_running(),
+        }
 
     @application.get("/api/scan", response_model=ScanSnapshot)
     async def get_scan() -> ScanSnapshot:
@@ -228,8 +277,12 @@ def _register_shell_routes(application: FastAPI, state: _AppState) -> None:
 
     @application.put("/api/settings", response_model=SettingsPublic)
     async def put_settings(patch: SettingsUpdate) -> SettingsPublic:
+        previous_key = load_settings(state.paths).cf_api_key
         settings = await anyio.to_thread.run_sync(update_settings, state.paths, patch)
         state.invalidate()
+        if settings.cf_api_key != previous_key:
+            # API Key 变更后旧缓存可能来自其他 Key 的命名空间，直接清空代理缓存。
+            state.cf_proxy_cache.clear()
         if settings.watcher_enabled:
             if not state.watcher.get_status().running:
                 await anyio.to_thread.run_sync(state.watcher.start)
@@ -341,6 +394,7 @@ def _register_shell_routes(application: FastAPI, state: _AppState) -> None:
                 project_name,
                 enabled=patch.enabled,
                 load_order=patch.load_order,
+                enable_on_lobby=patch.enable_on_lobby,
             )
         except OSError as exc:
             raise HTTPException(status_code=500, detail=f"写入 modstate 失败：{exc}") from exc
@@ -446,6 +500,233 @@ def _register_shell_routes(application: FastAPI, state: _AppState) -> None:
             state.invalidate()
         return result
 
+    # ------------------------------------------------------------------
+    # Phase 3：批量启停 / 本地入库 / 快照回滚 / 维护 / 配置集差异
+    # ------------------------------------------------------------------
+
+    @application.put("/api/mods/state/batch", response_model=ModStateBatchResult)
+    async def patch_mod_states_batch(req: ModStateBatchRequest) -> ModStateBatchResult:
+        manager = state.vault()
+        try:
+            result = await anyio.to_thread.run_sync(manager.patch_mod_states_batch, req.items)
+        except OSError as exc:
+            raise HTTPException(status_code=500, detail=f"批量写入 modstate 失败：{exc}") from exc
+        finally:
+            state.invalidate()
+        return result
+
+    @application.post("/api/vault/ingest-local", response_model=IngestLocalResult)
+    async def ingest_local(req: IngestLocalRequest) -> IngestLocalResult:
+        manager = state.vault()
+        try:
+            result = await anyio.to_thread.run_sync(manager.ingest_local_mods, req.project_names)
+        except OSError as exc:
+            raise HTTPException(status_code=500, detail=f"本地 Mod 入库失败：{exc}") from exc
+        finally:
+            state.invalidate()
+        return result
+
+    @application.post("/api/backups/modstate/restore", response_model=BackupRestoreResult)
+    async def restore_modstate_backup(req: BackupRestoreRequest) -> BackupRestoreResult:
+        manager = state.vault()
+        try:
+            result = await anyio.to_thread.run_sync(manager.restore_backup, req.filename)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=f"备份文件不存在：{req.filename}") from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except OSError as exc:
+            raise HTTPException(status_code=500, detail=f"回滚 modstate 失败：{exc}") from exc
+        finally:
+            state.invalidate()
+        return result
+
+    @application.post("/api/maintenance/cleanup-temp", response_model=TempCleanupResult)
+    async def cleanup_temp() -> TempCleanupResult:
+        manager = state.vault()
+        try:
+            result = await anyio.to_thread.run_sync(manager.cleanup_temp_remnants)
+        except OSError as exc:
+            raise HTTPException(status_code=500, detail=f"清理临时残骸失败：{exc}") from exc
+        finally:
+            state.invalidate()
+        return result
+
+    @application.get("/api/profiles/{profile_id}/diff", response_model=ProfileDiffResult)
+    async def profile_diff(profile_id: str) -> ProfileDiffResult:
+        try:
+            return await anyio.to_thread.run_sync(state.profiles.diff_profile, profile_id)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail="配置集不存在") from exc
+
+    # ------------------------------------------------------------------
+    # Phase 3：游戏启动 / 系统路径
+    # ------------------------------------------------------------------
+
+    @application.post("/api/game/launch", response_model=LaunchGameResult)
+    async def launch(req: LaunchGameRequest | None = None) -> LaunchGameResult:
+        request = req if req is not None else LaunchGameRequest()
+        restored_count = 0
+        if request.auto_restore:
+            manager = state.vault()
+            try:
+                restore_result = await anyio.to_thread.run_sync(manager.restore_all)
+            except OSError as exc:
+                raise HTTPException(status_code=500, detail=f"启动前修复失败：{exc}") from exc
+            finally:
+                state.invalidate()
+            restored_count = restore_result.restored_count
+        executable = load_settings(state.paths).game_executable
+        try:
+            result = await anyio.to_thread.run_sync(state._game_launcher, executable)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=400, detail=f"游戏可执行文件不存在：{exc}") from exc
+        except OSError as exc:
+            raise HTTPException(status_code=500, detail=f"启动游戏失败：{exc}") from exc
+        if not isinstance(result, LaunchGameResult):
+            result = LaunchGameResult.model_validate(result)
+        return result.model_copy(update={"restored_count": restored_count})
+
+    @application.post("/api/system/open-path")
+    async def open_path(req: OpenPathRequest) -> dict[str, str]:
+        settings = load_settings(state.paths)
+        allowed_roots = [
+            Path(settings.inzoi_docs),
+            Path(settings.cfcore_dir),
+            Path(settings.paks_mods_dir),
+            resolve_vault_dir(state.paths, settings),
+            resolve_downloads_dir(settings),
+        ]
+        try:
+            resolved = await anyio.to_thread.run_sync(open_allowed_path, req.path, allowed_roots)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=f"路径不存在：{req.path}") from exc
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail="路径不在允许访问的目录范围内") from exc
+        except OSError as exc:
+            raise HTTPException(status_code=500, detail=f"打开路径失败：{exc}") from exc
+        return {"opened": resolved}
+
+    # ------------------------------------------------------------------
+    # Phase 3：CurseForge 原生商店代理（TTL 内存缓存防限流）
+    # ------------------------------------------------------------------
+
+    @application.get("/api/curseforge/categories", response_model=CurseForgeCategoriesResponse)
+    async def curseforge_categories(force_refresh: bool = Query(default=False)) -> CurseForgeCategoriesResponse:
+        settings = load_settings(state.paths)
+        return await fetch_cf_categories(
+            settings.cf_api_key,
+            cache=state.cf_proxy_cache,
+            force_refresh=force_refresh,
+            transport=state.cf_transport,
+        )
+
+    @application.get("/api/curseforge/search", response_model=CurseForgeSearchResponse)
+    async def curseforge_search(
+        search_filter: str = Query(default=""),
+        category_id: int | None = Query(default=None),
+        class_id: int | None = Query(default=None),
+        sort_field: int = Query(default=2),
+        sort_order: str = Query(default="desc"),
+        index: int = Query(default=0),
+        page_size: int = Query(default=24),
+        force_refresh: bool = Query(default=False),
+    ) -> CurseForgeSearchResponse:
+        settings = load_settings(state.paths)
+        return await search_cf_mods(
+            settings.cf_api_key,
+            search_filter=search_filter,
+            category_id=category_id,
+            class_id=class_id,
+            sort_field=sort_field,
+            sort_order=sort_order,
+            index=index,
+            page_size=page_size,
+            cache=state.cf_proxy_cache,
+            force_refresh=force_refresh,
+            transport=state.cf_transport,
+        )
+
+    @application.get("/api/curseforge/mods/{mod_id}", response_model=CurseForgeModDetail)
+    async def curseforge_mod_detail(
+        mod_id: int, force_refresh: bool = Query(default=False)
+    ) -> CurseForgeModDetail:
+        settings = load_settings(state.paths)
+        try:
+            return await fetch_cf_mod_detail(
+                settings.cf_api_key,
+                mod_id,
+                cache=state.cf_proxy_cache,
+                force_refresh=force_refresh,
+                transport=state.cf_transport,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc) or "CurseForge Mod 不存在") from exc
+        except httpx.HTTPError as exc:
+            raise HTTPException(status_code=502, detail=f"CurseForge 上游请求失败：{exc}") from exc
+
+    @application.post("/api/curseforge/mods/{mod_id}/install", response_model=DownloadBatchStatus)
+    async def curseforge_install(
+        mod_id: int, req: CurseForgeInstallRequest | None = None
+    ) -> DownloadBatchStatus:
+        request = req if req is not None else CurseForgeInstallRequest()
+        settings = load_settings(state.paths)
+        try:
+            detail = await fetch_cf_mod_detail(
+                settings.cf_api_key,
+                mod_id,
+                cache=state.cf_proxy_cache,
+                transport=state.cf_transport,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc) or "CurseForge Mod 不存在") from exc
+        except httpx.HTTPError as exc:
+            raise HTTPException(status_code=502, detail=f"CurseForge 上游请求失败：{exc}") from exc
+
+        selected_file: CurseForgeModFile | None = None
+        if request.file_id is not None:
+            selected_file = next(
+                (file for file in detail.files if file.file_id == request.file_id),
+                None,
+            )
+            if selected_file is None:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Mod {mod_id} 不存在指定文件版本：{request.file_id}",
+                )
+
+        # 先写入最新/指定文件元数据，保证下载器能按商店快照定位直链。
+        meta = store_mod_to_cf_meta(detail.mod, selected_file)
+        state.db.upsert_cf_mods([meta])
+        file_overrides: dict[int, tuple[int | None, str | None, str | None]] | None = None
+        if selected_file is not None:
+            file_overrides = {
+                mod_id: (selected_file.file_id, selected_file.file_name or None, selected_file.download_url)
+            }
+        snapshot = await anyio.to_thread.run_sync(state.refresh_snapshot)
+        try:
+            return state.downloader.start_batch(
+                snapshot,
+                mod_ids=[mod_id],
+                concurrency=settings.download_concurrency,
+                file_overrides=file_overrides,
+            )
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @application.post("/api/curseforge/test-connection", response_model=CurseForgeTestResult)
+    async def curseforge_test_connection() -> CurseForgeTestResult:
+        settings = load_settings(state.paths)
+        return await test_cf_connection(settings.cf_api_key, transport=state.cf_transport)
+
     @application.api_route("/{full_path:path}", methods=["GET", "HEAD"], include_in_schema=False)
     async def spa_fallback(full_path: str) -> FileResponse:
         dist = state.frontend_dist()
@@ -467,6 +748,8 @@ def create_app(
     root_dir: Path | None = None,
     cf_transport: httpx.AsyncBaseTransport | None = None,
     download_transport: httpx.BaseTransport | None = None,
+    game_running_checker: Callable[[], bool] | None = None,
+    game_launcher: Callable[[str], LaunchGameResult] | None = None,
 ) -> FastAPI:
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
@@ -477,8 +760,14 @@ def create_app(
         finally:
             context.close()
 
-    application = FastAPI(title="inZOI Mod Manager", version=APP_VERSION, lifespan=lifespan)
-    state = _AppState(root_dir, cf_transport, download_transport)
+    application = FastAPI(title="ZOIKit", version=APP_VERSION, lifespan=lifespan)
+    state = _AppState(
+        root_dir,
+        cf_transport,
+        download_transport,
+        game_running_checker=game_running_checker,
+        game_launcher=game_launcher,
+    )
     application.state.ctx = state
     application.add_middleware(
         CORSMiddleware,

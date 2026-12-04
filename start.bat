@@ -11,7 +11,7 @@ if not exist "%PYTHON%" (
     pause
     exit /b 1
 )
-echo Starting inZOI Mod Manager at %APP_URL%
+echo Starting ZOIKit at %APP_URL%
 echo Close this window or press Ctrl+C to stop the server.
 start "" cmd /c "timeout /t 2 /nobreak >nul & start "" "%APP_URL%""
 "%PYTHON%" -m uvicorn backend.app:app --host 127.0.0.1 --port 18849

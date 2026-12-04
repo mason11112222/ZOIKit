@@ -16,9 +16,15 @@ from backend.db import Database
 from backend.models import (
     AppSettings,
     BackupRecord,
+    BackupRestoreResult,
     DeployMode,
+    IngestLocalResult,
+    ModStateBatchItem,
+    ModStateBatchResult,
+    ModStateResult,
     RescueResult,
     RestoreResult,
+    TempCleanupResult,
     VaultItemKind,
     VaultItemRecord,
 )
@@ -30,6 +36,9 @@ TEMP_PREFIX = ".tmp_"
 MANIFEST_NAME = "manifest.json"
 MANAGED_GAME_ID = "88849"
 IGNORED_TOP_LEVEL_DIRS = frozenset({"__MACOSX"})
+MODDING_DIR_NAME = ".modding"
+MANAGER_SETTING_NAME = "manager_setting.json"
+PROTECTED_TEMP_NAMES = frozenset({MODDING_DIR_NAME, MANAGED_GAME_ID, MANAGER_SETTING_NAME})
 
 
 class VaultManager:
@@ -145,6 +154,7 @@ class VaultManager:
         project_name: str,
         enabled: bool | None = None,
         load_order: int | None = None,
+        enable_on_lobby: bool | None = None,
     ) -> dict:
         with self._lock:
             data = self._read_modstate_raw()
@@ -155,15 +165,216 @@ class VaultManager:
                 mods[project_name] = entry
             if enabled is not None:
                 entry["bEnable"] = bool(enabled)
+                self._sync_pak_deployment(project_name, bool(enabled))
             if load_order is not None:
                 entry["LoadOrder"] = int(load_order)
+            if enable_on_lobby is not None:
+                entry["bEnableOnLobby"] = bool(enable_on_lobby)
             self._write_modstate_atomic(data)
             self.db.update_vault_item_state(project_name, enabled=enabled, load_order=load_order)
-            return {
+            result = {
                 "project_name": project_name,
                 "enabled": bool(entry.get("bEnable", True)),
                 "load_order": int(entry.get("LoadOrder", 0) or 0),
             }
+            if enable_on_lobby is not None:
+                result["enable_on_lobby"] = bool(entry.get("bEnableOnLobby", False))
+            return result
+
+    def patch_mod_states_batch(self, items: list[ModStateBatchItem]) -> ModStateBatchResult:
+        with self._lock:
+            if not items:
+                return ModStateBatchResult(updated_count=0, items=[], backup_path=None)
+            data = self._read_modstate_raw()
+            mods = data["Mods"]
+            results: list[ModStateResult] = []
+            db_updates: list[tuple[str, bool | None, int | None]] = []
+            for patch in items:
+                project_name = patch.project_name
+                entry = mods.get(project_name)
+                if not isinstance(entry, dict):
+                    entry = self._default_mod_entry(mods)
+                    mods[project_name] = entry
+                if patch.enabled is not None:
+                    entry["bEnable"] = bool(patch.enabled)
+                    kind, deployed = self._sync_pak_deployment(project_name, bool(patch.enabled))
+                else:
+                    kind, deployed = self._probe_pak_deployment(project_name)
+                if patch.load_order is not None:
+                    entry["LoadOrder"] = int(patch.load_order)
+                if patch.enable_on_lobby is not None:
+                    entry["bEnableOnLobby"] = bool(patch.enable_on_lobby)
+                db_updates.append((project_name, patch.enabled, patch.load_order))
+                results.append(
+                    ModStateResult(
+                        project_name=project_name,
+                        enabled=bool(entry.get("bEnable", True)),
+                        load_order=int(entry.get("LoadOrder", 0) or 0),
+                        enable_on_lobby=bool(entry.get("bEnableOnLobby", False)),
+                        kind=kind,
+                        deployed=deployed,
+                    )
+                )
+            backup = self._write_modstate_atomic(data)
+            for project_name, enabled, load_order in db_updates:
+                self.db.update_vault_item_state(project_name, enabled=enabled, load_order=load_order)
+            return ModStateBatchResult(
+                updated_count=len(results),
+                items=results,
+                backup_path=None if backup is None else backup.path,
+            )
+
+    def restore_backup(self, filename: str) -> BackupRestoreResult:
+        with self._lock:
+            name = (filename or "").strip()
+            if not name or Path(name).name != name or name in (".", "..") or ".." in name:
+                raise FileNotFoundError(name)
+            if "/" in name or "\\" in name:
+                raise FileNotFoundError(name)
+            backups_root = self.paths.backups_dir.resolve()
+            target = (self.paths.backups_dir / name).resolve()
+            if backups_root not in target.parents or target == backups_root or not target.is_file():
+                raise FileNotFoundError(name)
+            try:
+                payload = json.loads(target.read_text(encoding="utf-8-sig"))
+            except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise ValueError("备份文件格式无效") from exc
+            if not isinstance(payload, dict) or not isinstance(payload.get("Mods"), dict):
+                raise ValueError("备份文件格式无效")
+            backup = self._write_modstate_atomic(payload)
+            restored_mods = payload["Mods"]
+            for item in self.db.list_vault_items():
+                entry = restored_mods.get(item.project_name)
+                if not isinstance(entry, dict):
+                    continue
+                enabled = bool(entry.get("bEnable", False))
+                load_order = _coerce_load_order(entry.get("LoadOrder"))
+                self.db.update_vault_item_state(item.project_name, enabled=enabled, load_order=load_order)
+                if item.kind == VaultItemKind.pak:
+                    self._sync_pak_deployment(item.project_name, enabled)
+            return BackupRestoreResult(
+                filename=name,
+                restored_mods=len(restored_mods),
+                backup_path=None if backup is None else backup.path,
+            )
+
+    def ingest_local_mods(self, project_names: list[str]) -> IngestLocalResult:
+        with self._lock:
+            ingested: list[str] = []
+            skipped = 0
+            seen: set[str] = set()
+            modstate_mods = self._read_modstate_raw()["Mods"]
+            for raw_name in project_names:
+                project_name = (raw_name or "").strip()
+                if not project_name or project_name in seen:
+                    continue
+                seen.add(project_name)
+                if (
+                    project_name in PROTECTED_TEMP_NAMES
+                    or project_name in (".", "..")
+                    or Path(project_name).name != project_name
+                    or "\\" in project_name
+                ):
+                    skipped += 1
+                    continue
+                if self.db.get_vault_item_by_project(project_name) is not None:
+                    skipped += 1
+                    continue
+                ingested_now = False
+                try:
+                    if self._ingest_local_dir(project_name, modstate_mods.get(project_name)):
+                        ingested_now = True
+                    elif self._ingest_local_pak(project_name, modstate_mods.get(project_name)):
+                        ingested_now = True
+                except (OSError, ValueError):
+                    ingested_now = False
+                if ingested_now:
+                    ingested.append(project_name)
+                else:
+                    skipped += 1
+            return IngestLocalResult(
+                ingested_count=len(ingested),
+                skipped_count=skipped,
+                ingested_projects=ingested,
+            )
+
+    def cleanup_temp_remnants(self) -> TempCleanupResult:
+        with self._lock:
+            removed: list[str] = []
+            roots = [self.mods_dir, self.mods_dir / MANAGED_GAME_ID]
+            for root in roots:
+                if not root.is_dir() or _link_target(root) is not None:
+                    continue
+                try:
+                    children = sorted(root.iterdir(), key=lambda entry: entry.name)
+                except OSError:
+                    continue
+                for entry in children:
+                    name = entry.name
+                    if name in PROTECTED_TEMP_NAMES or not _is_temp_remnant(name):
+                        continue
+                    try:
+                        relative = entry.relative_to(self.mods_dir).as_posix()
+                    except ValueError:
+                        continue
+                    _clear_readonly(entry)
+                    _remove_path(entry)
+                    if entry.exists() or _link_target(entry) is not None:
+                        continue
+                    removed.append(relative)
+            return TempCleanupResult(removed_count=len(removed), removed=removed)
+
+    def _sync_pak_deployment(self, project_name: str, enabled: bool) -> tuple[VaultItemKind, bool | None]:
+        item = self.db.get_vault_item_by_project(project_name)
+        if item is not None and item.kind == VaultItemKind.pak:
+            payload_dir = self.vault_dir / item.item_id / "payload"
+            target = self.paks_dir / f"{item.project_name}.pak"
+            disabled_target = target.with_name(f"{target.name}.disabled")
+            if enabled is True:
+                source = self._payload_pak(payload_dir)
+                if source is None:
+                    source = payload_dir / f"{item.source_filename}.pak"
+                if source.is_file():
+                    self._atomic_copy_file(source, target)
+                stale_disabled = [disabled_target]
+                source_name = item.source_filename or ""
+                if source_name.lower().endswith(".pak"):
+                    stale_disabled.append(self.paks_dir / f"{source_name}.disabled")
+                for stale in stale_disabled:
+                    if stale.is_file():
+                        stale.unlink(missing_ok=True)
+                return (VaultItemKind.pak, True)
+            candidates = [target]
+            if item.source_filename and item.source_filename.lower().endswith(".pak"):
+                candidates.append(self.paks_dir / item.source_filename)
+            for candidate in candidates:
+                if candidate.is_file():
+                    candidate.unlink(missing_ok=True)
+            return (VaultItemKind.pak, False)
+        if item is None:
+            active_pak = self.paks_dir / f"{project_name}.pak"
+            disabled_pak = self.paks_dir / f"{project_name}.pak.disabled"
+            if active_pak.is_file() or disabled_pak.is_file():
+                if enabled is False and active_pak.is_file():
+                    os.replace(active_pak, disabled_pak)
+                    return (VaultItemKind.pak, False)
+                if enabled is True and disabled_pak.is_file() and not active_pak.is_file():
+                    os.replace(disabled_pak, active_pak)
+                    return (VaultItemKind.pak, True)
+                return (VaultItemKind.pak, active_pak.is_file())
+        return (VaultItemKind.mod_dir, None)
+
+    def _probe_pak_deployment(self, project_name: str) -> tuple[VaultItemKind, bool | None]:
+        item = self.db.get_vault_item_by_project(project_name)
+        if item is not None and item.kind == VaultItemKind.pak:
+            active_pak = self.paks_dir / f"{item.project_name}.pak"
+            return (VaultItemKind.pak, active_pak.is_file())
+        if item is None:
+            active_pak = self.paks_dir / f"{project_name}.pak"
+            disabled_pak = self.paks_dir / f"{project_name}.pak.disabled"
+            if active_pak.is_file() or disabled_pak.is_file():
+                return (VaultItemKind.pak, active_pak.is_file())
+        return (VaultItemKind.mod_dir, None)
 
     def ingest_upload(
         self,
@@ -563,6 +774,105 @@ class VaultManager:
         )
         return item_id
 
+    def _ingest_local_dir(self, project_name: str, state_entry: object) -> bool:
+        source_dir = self.mods_dir / project_name
+        if not source_dir.is_dir() or source_dir.is_symlink() or _link_target(source_dir) is not None:
+            return False
+        entry = state_entry if isinstance(state_entry, dict) else None
+        enabled = bool(entry.get("bEnable", True)) if entry is not None else True
+        load_order = _coerce_load_order(entry.get("LoadOrder")) if entry is not None else 0
+        item_id = self._new_item_id(project_name)
+        item_dir = self.vault_dir / item_id
+        item_dir.mkdir(parents=True, exist_ok=True)
+        payload_temp = item_dir / f"{TEMP_PREFIX}payload_{uuid.uuid4().hex}"
+        try:
+            shutil.copytree(source_dir, payload_temp)
+            _commit_dir(payload_temp, item_dir / "payload", None)
+        except BaseException:
+            if payload_temp.exists():
+                _remove_path(payload_temp)
+            raise
+        size_bytes = _dir_size(item_dir / "payload")
+        ingested_at = _now_iso()
+        manifest = {
+            "item_id": item_id,
+            "project_name": project_name,
+            "ugc_id": _leading_ugc_id(project_name),
+            "display_name": project_name,
+            "source_filename": project_name,
+            "kind": VaultItemKind.mod_dir.value,
+            "payload": "payload",
+            "original": None,
+            "size_bytes": size_bytes,
+            "ingested_at": ingested_at,
+        }
+        self._write_text_atomic(item_dir / MANIFEST_NAME, json.dumps(manifest, indent=2, ensure_ascii=False))
+        self.db.upsert_vault_item(
+            VaultItemRecord(
+                item_id=item_id,
+                project_name=project_name,
+                ugc_id=manifest["ugc_id"],
+                display_name=project_name,
+                source_filename=project_name,
+                kind=VaultItemKind.mod_dir,
+                enabled=enabled,
+                load_order=load_order,
+                ingested_at=ingested_at,
+                size_bytes=size_bytes,
+            )
+        )
+        return True
+
+    def _ingest_local_pak(self, project_name: str, state_entry: object) -> bool:
+        active_pak = self.paks_dir / f"{project_name}.pak"
+        disabled_pak = self.paks_dir / f"{project_name}.pak.disabled"
+        source = active_pak if active_pak.is_file() else disabled_pak
+        if not source.is_file():
+            return False
+        enabled = active_pak.is_file()
+        entry = state_entry if isinstance(state_entry, dict) else None
+        if entry is None:
+            load_order = 0
+        else:
+            enabled = bool(entry.get("bEnable", enabled))
+            load_order = _coerce_load_order(entry.get("LoadOrder"))
+        item_id = self._new_item_id(project_name)
+        item_dir = self.vault_dir / item_id
+        payload_dir = item_dir / "payload"
+        payload_dir.mkdir(parents=True, exist_ok=True)
+        pak_name = f"{project_name}.pak"
+        self._atomic_copy_file(source, payload_dir / pak_name)
+        size_bytes = _dir_size(payload_dir)
+        ingested_at = _now_iso()
+        manifest = {
+            "item_id": item_id,
+            "project_name": project_name,
+            "ugc_id": _leading_ugc_id(project_name),
+            "display_name": project_name,
+            "source_filename": pak_name,
+            "kind": VaultItemKind.pak.value,
+            "payload": "payload",
+            "original": None,
+            "size_bytes": size_bytes,
+            "ingested_at": ingested_at,
+        }
+        self._write_text_atomic(item_dir / MANIFEST_NAME, json.dumps(manifest, indent=2, ensure_ascii=False))
+        self.db.upsert_vault_item(
+            VaultItemRecord(
+                item_id=item_id,
+                project_name=project_name,
+                ugc_id=manifest["ugc_id"],
+                display_name=project_name,
+                source_filename=pak_name,
+                kind=VaultItemKind.pak,
+                enabled=enabled,
+                load_order=load_order,
+                ingested_at=ingested_at,
+                size_bytes=size_bytes,
+            )
+        )
+        return True
+
     @staticmethod
     def _write_bytes_atomic(target: Path, payload: bytes) -> None:
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -620,6 +930,22 @@ def _leading_ugc_id(name: str) -> int | None:
     if not separator or not head.isdigit():
         return None
     return int(head)
+
+
+def _coerce_load_order(value: object) -> int:
+    try:
+        return int(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return 0
+
+
+def _is_temp_remnant(name: str) -> bool:
+    lowered = name.lower()
+    if not lowered:
+        return False
+    if lowered.endswith(".temp") or lowered.endswith(".tmp"):
+        return True
+    return lowered.strip(".") in ("temp", "tmp")
 
 
 def _visible_children(directory: Path) -> list[Path]:

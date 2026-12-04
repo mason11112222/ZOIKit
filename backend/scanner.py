@@ -59,6 +59,7 @@ GHOST_STATUSES = frozenset({"invalid", "pending"})
 GEN3D_PREFIX = "Gen3D-"
 IMAGE_EXTENSIONS = frozenset({".jpg", ".png"})
 BINARY_SUFFIXES = frozenset({".zip", ".rar", ".7z", ".pak", ".tmp", ".temp"})
+DISABLED_PAK_SUFFIX = ".pak.disabled"
 ON_DISK_PRESENCES = frozenset(
     {ModPresence.vault_deployed, ModPresence.unmanaged_only, ModPresence.managed_at_risk}
 )
@@ -90,6 +91,7 @@ class ModStateEntry:
     validated_game_version: str = ""
     validated_mod_version: str = ""
     validation_error: str = ""
+    enable_on_lobby: bool = False
 
 
 @dataclass(frozen=True)
@@ -139,6 +141,7 @@ class DiskModsScan:
     managed_projects: dict[int, str] = field(default_factory=dict)
     temp_remnants: list[str] = field(default_factory=list)
     unmanaged_paks: dict[str, str] = field(default_factory=dict)
+    disabled_paks: dict[str, str] = field(default_factory=dict)
     game_version: str = ""
 
 
@@ -180,6 +183,7 @@ class ModAggregate:
     vault_load_order: int | None = None
     save_refs: list[str] = field(default_factory=list)
     preset_refs: list[str] = field(default_factory=list)
+    kind: VaultItemKind = VaultItemKind.mod_dir
 
 
 def now_timestamp() -> str:
@@ -659,6 +663,7 @@ def parse_modstate_document(payload: Any) -> tuple[str, dict[str, ModStateEntry]
             validated_game_version=_pick_text(canonical, "ValidatedGameVersion", "validatedGameVersion"),
             validated_mod_version=_pick_text(canonical, "ValidatedModVersion", "validatedModVersion"),
             validation_error=_pick_text(canonical, "ValidationError", "validationError"),
+            enable_on_lobby=_as_bool(_pick(canonical, "bEnableOnLobby", "enableOnLobby")),
         )
     return game_version, state
 
@@ -746,9 +751,16 @@ def scan_disk_mods(mods_root: Path, paks_mods_dir: Path) -> DiskModsScan:
     else:
         managed_dirs, managed_projects, group_temps = {}, {}, []
     unmanaged_paks: dict[str, str] = {}
+    disabled_paks: dict[str, str] = {}
     for pak in list_file_entries(paks_mods_dir):
         if pak.suffix.lower() == ".pak":
             unmanaged_paks.setdefault(pak.stem, str(pak))
+    for pak in list_file_entries(paks_mods_dir):
+        if not pak.name.lower().endswith(DISABLED_PAK_SUFFIX):
+            continue
+        stem = pak.name[: -len(DISABLED_PAK_SUFFIX)]
+        if stem and stem not in unmanaged_paks:
+            disabled_paks.setdefault(stem, str(pak))
     game_version, state = parse_modstate_document(read_json_file(mods_root / MODDING_DIR / MODSTATE_FILENAME))
     return DiskModsScan(
         state=state,
@@ -757,6 +769,7 @@ def scan_disk_mods(mods_root: Path, paks_mods_dir: Path) -> DiskModsScan:
         managed_projects=managed_projects,
         temp_remnants=temp_remnants + group_temps,
         unmanaged_paks=unmanaged_paks,
+        disabled_paks=disabled_paks,
         game_version=game_version,
     )
 
@@ -1019,15 +1032,20 @@ def build_aggregates(
         agg.vault_project_name = item.project_name
         agg.vault_enabled = item.enabled
         agg.vault_load_order = item.load_order
+        agg.kind = item.kind
         _add_unique(agg.project_names, item.project_name)
     for name in sorted(disk.unmanaged_dirs):
         if name.lower() not in project_to_ugc:
             agg = local(name)
             _add_unique(agg.project_names, name)
     for name in sorted(disk.unmanaged_paks):
-        if name.lower() not in project_to_ugc:
-            agg = local(name)
-            _add_unique(agg.project_names, name)
+        agg = local(name) if name.lower() not in project_to_ugc else aggregates[ugc_key(project_to_ugc[name.lower()])]
+        _add_unique(agg.project_names, name)
+        agg.kind = VaultItemKind.pak
+    for name in sorted(disk.disabled_paks):
+        agg = local(name) if name.lower() not in project_to_ugc else aggregates[ugc_key(project_to_ugc[name.lower()])]
+        _add_unique(agg.project_names, name)
+        agg.kind = VaultItemKind.pak
     for agg in aggregates.values():
         managed_name = disk.managed_projects.get(agg.ugc_id or -1)
         if managed_name:
@@ -1063,6 +1081,8 @@ def compute_disk_state(
     deployed = {item.project_name.lower(): item for item in vault_items if item.deployed}
     unmanaged = {name.lower(): path for name, path in disk.unmanaged_dirs.items()}
     unmanaged.update({name.lower(): path for name, path in disk.unmanaged_paks.items()})
+    for name, path in disk.disabled_paks.items():
+        unmanaged.setdefault(name.lower(), path)
     presences: dict[str, ModPresence] = {}
     paths: dict[str, str | None] = {}
     for agg in aggregates.values():
@@ -1235,6 +1255,22 @@ def build_presets(
     return records
 
 
+def pak_switch_state(project_name: str | None, project_names: Iterable[str], disk: DiskModsScan) -> bool | None:
+    """Resolve a non-vault .pak enabled flag purely from file presence on disk."""
+    names = {name.lower() for name in project_names}
+    if project_name:
+        names.add(project_name.lower())
+    active_paks = {key.lower() for key in disk.unmanaged_paks}
+    disabled_paks = {key.lower() for key in disk.disabled_paks}
+    for name in names:
+        if name in active_paks:
+            return True
+    for name in names:
+        if name in disabled_paks:
+            return False
+    return None
+
+
 def build_mod_record(
     agg: ModAggregate,
     disk: DiskModsScan,
@@ -1249,6 +1285,8 @@ def build_mod_record(
     if identity is None:
         name = agg.friendly_names[0] if agg.friendly_names else (agg.project_names[0] if agg.project_names else "")
         author = agg.preset_authors[0] if agg.preset_authors else ""
+        project_name = resolve_project_name(agg)
+        state_entry = disk.state.get(project_name) if project_name else None
         record = ModRecord(
             key=agg.key,
             ugc_id=None,
@@ -1260,9 +1298,9 @@ def build_mod_record(
             save_refs=list(agg.save_refs),
             preset_refs=list(agg.preset_refs),
             preset_ref_count=len(agg.preset_refs),
+            kind=agg.kind,
+            enable_on_lobby=state_entry.enable_on_lobby if state_entry is not None else False,
         )
-        project_name = resolve_project_name(agg)
-        state_entry = disk.state.get(project_name) if project_name else None
         record.project_name = project_name
         record.vault_item_id = agg.vault_item_id
         if agg.vault_item_id is not None:
@@ -1271,6 +1309,10 @@ def build_mod_record(
         elif state_entry is not None:
             record.enabled = state_entry.enabled
             record.load_order = state_entry.load_order
+        if agg.vault_item_id is None and agg.kind == VaultItemKind.pak:
+            pak_enabled = pak_switch_state(project_name, agg.project_names, disk)
+            if pak_enabled is not None:
+                record.enabled = pak_enabled
         record.compat_status = compute_compat_status(disk.game_version, state_entry)
         record.validated_game_version = state_entry.validated_game_version if state_entry else ""
         record.validated_mod_version = state_entry.validated_mod_version if state_entry else ""
@@ -1280,6 +1322,10 @@ def build_mod_record(
     state_entry = disk.state.get(project_name) if project_name else None
     enabled = bool(agg.vault_enabled) if agg.vault_item_id is not None else bool(state_entry and state_entry.enabled)
     load_order = (agg.vault_load_order or 0) if agg.vault_item_id is not None else (state_entry.load_order if state_entry else 0)
+    if agg.vault_item_id is None and agg.kind == VaultItemKind.pak:
+        pak_enabled = pak_switch_state(project_name, agg.project_names, disk)
+        if pak_enabled is not None:
+            enabled = pak_enabled
     return ModRecord(
         key=agg.key,
         ugc_id=agg.ugc_id,
@@ -1307,6 +1353,8 @@ def build_mod_record(
         validated_game_version=state_entry.validated_game_version if state_entry else "",
         validated_mod_version=state_entry.validated_mod_version if state_entry else "",
         validation_error=state_entry.validation_error if state_entry else "",
+        kind=agg.kind,
+        enable_on_lobby=state_entry.enable_on_lobby if state_entry is not None else False,
     )
 
 
@@ -1331,6 +1379,7 @@ def build_health(
     disk: DiskModsScan,
     main_save_id: str | None,
     cf_api_key_configured: bool,
+    game_running: bool = False,
 ) -> HealthSummary:
     main_save = next((save for save in saves if save.save_id == main_save_id), None)
     cf_records = [record for record in records if record.ugc_id is not None]
@@ -1375,6 +1424,7 @@ def build_health(
         compat_warning_count=compat_warning_count,
         orphan_vault_count=orphan_vault_count,
         direct_downloadable_missing_count=direct_downloadable_missing_count,
+        game_running=game_running,
     )
 
 
@@ -1394,6 +1444,7 @@ def scan(
     paths: RuntimePaths,
     settings: AppSettings,
     db: Database,
+    game_running: bool = False,
 ) -> ScanSnapshot:
     inzoi_docs = Path(settings.inzoi_docs)
     cfcore_dir = Path(settings.cfcore_dir)
@@ -1439,6 +1490,7 @@ def scan(
         disk,
         main_save_id,
         bool(settings.cf_api_key.strip()),
+        game_running=game_running,
     )
     return ScanSnapshot(
         scanned_at=now_timestamp(),
@@ -1448,14 +1500,15 @@ def scan(
         presets=preset_records,
         mods=mods,
         vault_items=vault_items,
+        game_running=game_running,
     )
 
 
 scan_workspace = scan
 
 
-def scan_runtime(paths: RuntimePaths, db: Database) -> ScanSnapshot:
-    return scan(paths, load_settings(paths), db)
+def scan_runtime(paths: RuntimePaths, db: Database, game_running: bool = False) -> ScanSnapshot:
+    return scan(paths, load_settings(paths), db, game_running=game_running)
 
 
 def collect_known_local_meta(snapshot: ScanSnapshot) -> dict[int, tuple[str, str]]:

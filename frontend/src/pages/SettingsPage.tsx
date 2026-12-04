@@ -1,0 +1,594 @@
+import { Eye, EyeOff, Minus, Plus } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import * as api from '../api';
+import { ToggleSwitch } from '../components/ConfirmDialog';
+import type {
+  DeployMode,
+  PathsStatus,
+  SaveRecord,
+  SettingsPublic,
+  SettingsUpdate,
+} from '../types';
+
+interface SettingsPageProps {
+  settings: SettingsPublic | null;
+  paths: PathsStatus | null;
+  saves: SaveRecord[];
+  busyAction: string | null;
+  onSaveSettings: (patch: SettingsUpdate) => Promise<void>;
+  onNotify: (message: string, tone?: 'info' | 'success' | 'error') => void;
+}
+
+interface FormState {
+  inzoi_docs: string;
+  cfcore_dir: string;
+  paks_mods_dir: string;
+  vault_dir: string;
+  deploy_mode: DeployMode;
+  main_save_id: string;
+  cf_api_key: string;
+  download_concurrency: number;
+  watcher_enabled: boolean;
+  downloads_dir: string;
+  game_executable: string;
+  prelaunch_check_enabled: boolean;
+  lock_writes_when_running: boolean;
+}
+
+const ANCHORS = [
+  { id: 'section-paths', label: '目录与路径' },
+  { id: 'section-api', label: 'CurseForge API' },
+  { id: 'section-download', label: '下载与监听' },
+  { id: 'section-safety', label: '启动与安全' },
+] as const;
+
+function formFromSettings(s: SettingsPublic): FormState {
+  return {
+    inzoi_docs: s.inzoi_docs,
+    cfcore_dir: s.cfcore_dir,
+    paks_mods_dir: s.paks_mods_dir,
+    vault_dir: s.vault_dir,
+    deploy_mode: s.deploy_mode,
+    main_save_id: s.main_save_id,
+    cf_api_key: '',
+    download_concurrency: s.download_concurrency || 4,
+    watcher_enabled: s.watcher_enabled,
+    downloads_dir: s.downloads_dir,
+    game_executable: s.game_executable || '',
+    prelaunch_check_enabled: s.prelaunch_check_enabled,
+    lock_writes_when_running: s.lock_writes_when_running,
+  };
+}
+
+export function SettingsPage({
+  settings,
+  paths,
+  saves,
+  busyAction,
+  onSaveSettings,
+  onNotify,
+}: SettingsPageProps) {
+  const [activeAnchor, setActiveAnchor] = useState<string>('section-paths');
+  const [form, setForm] = useState<FormState | null>(
+    settings ? formFromSettings(settings) : null,
+  );
+  const [clearApiKey, setClearApiKey] = useState(false);
+  const [showApiKey, setShowApiKey] = useState(false);
+  const [testingApi, setTestingApi] = useState(false);
+  const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
+
+  useEffect(() => {
+    if (settings) {
+      setForm(formFromSettings(settings));
+      setClearApiKey(false);
+    }
+  }, [settings]);
+
+  const modifiedCount = useMemo(() => {
+    if (!settings || !form) return 0;
+    let count = 0;
+    if (form.inzoi_docs !== settings.inzoi_docs) count++;
+    if (form.cfcore_dir !== settings.cfcore_dir) count++;
+    if (form.paks_mods_dir !== settings.paks_mods_dir) count++;
+    if (form.vault_dir !== settings.vault_dir) count++;
+    if (form.deploy_mode !== settings.deploy_mode) count++;
+    if (form.main_save_id !== settings.main_save_id) count++;
+    if (form.cf_api_key.trim() !== '' || clearApiKey) count++;
+    if (form.download_concurrency !== (settings.download_concurrency || 4)) count++;
+    if (form.watcher_enabled !== settings.watcher_enabled) count++;
+    if (form.downloads_dir !== settings.downloads_dir) count++;
+    if (form.game_executable !== (settings.game_executable || '')) count++;
+    if (form.prelaunch_check_enabled !== settings.prelaunch_check_enabled) count++;
+    if (form.lock_writes_when_running !== settings.lock_writes_when_running) count++;
+    return count;
+  }, [settings, form, clearApiKey]);
+
+  if (!settings || !form) {
+    return (
+      <div className="px-8 py-12 text-center text-[13px] text-zinc-400">正在加载设置...</div>
+    );
+  }
+
+  const handleTestConnection = async () => {
+    setTestingApi(true);
+    setTestResult(null);
+    try {
+      if (form.cf_api_key.trim()) {
+        await onSaveSettings({ cf_api_key: form.cf_api_key.trim() });
+      }
+      const res = await api.testCurseForgeConnection();
+      setTestResult({ ok: res.ok, message: res.message });
+      onNotify(res.message, res.ok ? 'success' : 'error');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '连接测试失败';
+      setTestResult({ ok: false, message: msg });
+      onNotify(msg, 'error');
+    } finally {
+      setTestingApi(false);
+    }
+  };
+
+  const handleSave = async () => {
+    const patch: SettingsUpdate = {
+      inzoi_docs: form.inzoi_docs,
+      cfcore_dir: form.cfcore_dir,
+      paks_mods_dir: form.paks_mods_dir,
+      vault_dir: form.vault_dir,
+      deploy_mode: form.deploy_mode,
+      main_save_id: form.main_save_id,
+      download_concurrency: form.download_concurrency,
+      watcher_enabled: form.watcher_enabled,
+      downloads_dir: form.downloads_dir,
+      game_executable: form.game_executable,
+      prelaunch_check_enabled: form.prelaunch_check_enabled,
+      lock_writes_when_running: form.lock_writes_when_running,
+    };
+    if (clearApiKey) {
+      patch.cf_api_key = '';
+    } else if (form.cf_api_key.trim()) {
+      patch.cf_api_key = form.cf_api_key.trim();
+    }
+    await onSaveSettings(patch);
+  };
+
+  const handleReset = () => {
+    setForm(formFromSettings(settings));
+    setClearApiKey(false);
+    setTestResult(null);
+  };
+
+  return (
+    <div className="px-8 py-6">
+      <div className="max-w-[1160px] mx-auto flex items-start gap-8">
+        {/* 左侧页内锚点导航 (~180px) */}
+        <aside className="hidden md:flex w-[180px] shrink-0 sticky top-6 flex-col gap-1">
+          {ANCHORS.map((anchor) => {
+            const active = activeAnchor === anchor.id;
+            return (
+              <a
+                key={anchor.id}
+                href={`#${anchor.id}`}
+                onClick={() => setActiveAnchor(anchor.id)}
+                className={`px-3 py-2 rounded-xl text-[13px] transition-colors ${
+                  active
+                    ? 'bg-zinc-200/70 text-zinc-900 font-semibold'
+                    : 'text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900'
+                }`}
+              >
+                {anchor.label}
+              </a>
+            );
+          })}
+        </aside>
+
+        {/* 右侧设置表单列 */}
+        <div className="flex-1 flex flex-col gap-5 min-w-0">
+          {/* 卡片 1：目录与路径 */}
+          <section
+            id="section-paths"
+            className="bg-white border border-zinc-200/90 rounded-xl p-5 flex flex-col gap-4"
+          >
+            <div className="pb-3 border-b border-zinc-100">
+              <h2 className="text-[14px] font-semibold text-zinc-900">目录与路径</h2>
+            </div>
+
+            {/* inZOI 用户文档目录 */}
+            <div className="flex flex-col gap-1.5">
+              <div className="flex items-center justify-between">
+                <label className="text-[13px] font-medium text-zinc-900">inZOI 用户文档目录</label>
+                {paths && (
+                  <span
+                    className={`flex items-center gap-1.5 text-[12px] font-medium ${
+                      paths.docs_exists ? 'text-emerald-700' : 'text-amber-700'
+                    }`}
+                  >
+                    <span
+                      className={`w-2 h-2 rounded-full ${
+                        paths.docs_exists ? 'bg-emerald-500' : 'bg-amber-500'
+                      }`}
+                    />
+                    <span>{paths.docs_exists ? '路径有效' : '目录不存在'}</span>
+                  </span>
+                )}
+              </div>
+              <input
+                type="text"
+                value={form.inzoi_docs}
+                onChange={(e) => setForm({ ...form, inzoi_docs: e.target.value })}
+                className="w-full h-[34px] px-3 rounded-xl bg-white border border-zinc-200/90 text-[13px] text-zinc-900 font-mono focus:outline-none focus:border-zinc-900 transition-colors"
+              />
+            </div>
+
+            {/* 游戏官方模组索引目录 */}
+            <div className="flex flex-col gap-1.5">
+              <div className="flex items-center justify-between">
+                <label className="text-[13px] font-medium text-zinc-900">
+                  游戏官方模组索引目录（诊断）
+                </label>
+                {paths && (
+                  <span
+                    className={`flex items-center gap-1.5 text-[12px] font-medium ${
+                      paths.cfcore_exists ? 'text-emerald-700' : 'text-zinc-400'
+                    }`}
+                  >
+                    <span
+                      className={`w-2 h-2 rounded-full ${
+                        paths.cfcore_exists ? 'bg-emerald-500' : 'bg-zinc-300'
+                      }`}
+                    />
+                    <span>{paths.cfcore_exists ? '路径有效' : '未检测到'}</span>
+                  </span>
+                )}
+              </div>
+              <input
+                type="text"
+                value={form.cfcore_dir}
+                onChange={(e) => setForm({ ...form, cfcore_dir: e.target.value })}
+                className="w-full h-[34px] px-3 rounded-xl bg-white border border-zinc-200/90 text-[13px] text-zinc-900 font-mono focus:outline-none focus:border-zinc-900 transition-colors"
+              />
+            </div>
+
+            {/* 传统 ~mods 目录 */}
+            <div className="flex flex-col gap-1.5">
+              <div className="flex items-center justify-between">
+                <label className="text-[13px] font-medium text-zinc-900">
+                  传统 ~mods 目录 (.pak)
+                </label>
+                {paths && (
+                  <span
+                    className={`flex items-center gap-1.5 text-[12px] font-medium ${
+                      paths.paks_exists ? 'text-emerald-700' : 'text-zinc-400'
+                    }`}
+                  >
+                    <span
+                      className={`w-2 h-2 rounded-full ${
+                        paths.paks_exists ? 'bg-emerald-500' : 'bg-zinc-300'
+                      }`}
+                    />
+                    <span>{paths.paks_exists ? '路径有效' : '未检测到'}</span>
+                  </span>
+                )}
+              </div>
+              <input
+                type="text"
+                value={form.paks_mods_dir}
+                onChange={(e) => setForm({ ...form, paks_mods_dir: e.target.value })}
+                className="w-full h-[34px] px-3 rounded-xl bg-white border border-zinc-200/90 text-[13px] text-zinc-900 font-mono focus:outline-none focus:border-zinc-900 transition-colors"
+              />
+            </div>
+
+            {/* 安全库本地存储路径 */}
+            <div className="flex flex-col gap-1.5">
+              <label className="text-[13px] font-medium text-zinc-900">安全库本地存储路径</label>
+              <input
+                type="text"
+                value={form.vault_dir}
+                onChange={(e) => setForm({ ...form, vault_dir: e.target.value })}
+                placeholder={`默认：${settings.resolved_vault_dir}`}
+                className="w-full h-[34px] px-3 rounded-xl bg-white border border-zinc-200/90 text-[13px] text-zinc-900 font-mono placeholder:text-zinc-400 focus:outline-none focus:border-zinc-900 transition-colors"
+              />
+            </div>
+
+            {/* 主存档选择 */}
+            {saves.length > 0 && (
+              <div className="flex flex-col gap-1.5">
+                <label className="text-[13px] font-medium text-zinc-900">主存档标识</label>
+                <select
+                  value={form.main_save_id}
+                  onChange={(e) => setForm({ ...form, main_save_id: e.target.value })}
+                  className="w-full h-[34px] px-3 rounded-xl bg-white border border-zinc-200/90 text-[13px] text-zinc-900 focus:outline-none focus:border-zinc-900"
+                >
+                  {saves.map((s) => (
+                    <option key={s.save_id} value={s.save_id}>
+                      {s.save_id} ({s.mod_count} 模组)
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            {/* 安全库部署模式 */}
+            <div className="flex flex-col gap-1.5 pt-1">
+              <label className="text-[13px] font-medium text-zinc-900">安全库防清空部署模式</label>
+              <div
+                className="inline-flex p-1 rounded-full bg-zinc-100 border border-zinc-200/80 w-fit"
+                role="group"
+              >
+                <button
+                  type="button"
+                  onClick={() => setForm({ ...form, deploy_mode: 'junction' })}
+                  className={`px-3.5 py-1.5 rounded-full text-[12px] font-medium transition-colors ${
+                    form.deploy_mode === 'junction'
+                      ? 'bg-zinc-900 text-white'
+                      : 'text-zinc-600 hover:text-zinc-900'
+                  }`}
+                >
+                  Junction 目录映射（推荐）
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setForm({ ...form, deploy_mode: 'copy' })}
+                  className={`px-3.5 py-1.5 rounded-full text-[12px] font-medium transition-colors ${
+                    form.deploy_mode === 'copy'
+                      ? 'bg-zinc-900 text-white'
+                      : 'text-zinc-600 hover:text-zinc-900'
+                  }`}
+                >
+                  文件复制（跨盘兼容）
+                </button>
+              </div>
+            </div>
+          </section>
+
+          {/* 卡片 2：CurseForge API */}
+          <section
+            id="section-api"
+            className="bg-white border border-zinc-200/90 rounded-xl p-5 flex flex-col gap-4"
+          >
+            <div className="pb-3 border-b border-zinc-100">
+              <h2 className="text-[14px] font-semibold text-zinc-900">CurseForge API</h2>
+            </div>
+
+            <div className="flex flex-col gap-1.5">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <label className="text-[13px] font-medium text-zinc-900">CurseForge API Key</label>
+                <span
+                  className={`flex items-center gap-1.5 text-[12px] font-medium ${
+                    testResult
+                      ? testResult.ok
+                        ? 'text-emerald-700'
+                        : 'text-rose-600'
+                      : settings.cf_api_key_configured
+                        ? 'text-emerald-700'
+                        : 'text-zinc-400'
+                  }`}
+                >
+                  <span
+                    className={`w-2 h-2 rounded-full ${
+                      testResult
+                        ? testResult.ok
+                          ? 'bg-emerald-500'
+                          : 'bg-rose-500'
+                        : settings.cf_api_key_configured
+                          ? 'bg-emerald-500'
+                          : 'bg-zinc-300'
+                    }`}
+                  />
+                  <span>
+                    {testResult
+                      ? testResult.message
+                      : settings.cf_api_key_configured
+                        ? `已配置 (${settings.cf_api_key_masked})`
+                        : '尚未配置'}
+                  </span>
+                </span>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <div className="relative flex-1">
+                  <input
+                    type={showApiKey ? 'text' : 'password'}
+                    value={form.cf_api_key}
+                    onChange={(e) => {
+                      setClearApiKey(false);
+                      setForm({ ...form, cf_api_key: e.target.value });
+                    }}
+                    placeholder={
+                      settings.cf_api_key_configured
+                        ? `已保存 ${settings.cf_api_key_masked}（输入新 Key 以替换）`
+                        : '粘贴 CurseForge API Key...'
+                    }
+                    className="w-full h-[34px] pl-3 pr-9 rounded-xl bg-white border border-zinc-200/90 text-[13px] text-zinc-900 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-900 transition-colors"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowApiKey((v) => !v)}
+                    title="显示/隐藏 API Key"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-800"
+                  >
+                    {showApiKey ? <Eye className="w-4 h-4" /> : <EyeOff className="w-4 h-4" />}
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  disabled={testingApi || busyAction !== null}
+                  onClick={() => void handleTestConnection()}
+                  className="h-8 px-3.5 rounded-full bg-white border border-zinc-200/90 text-[12px] font-medium text-zinc-800 hover:bg-zinc-100 transition-colors shrink-0 disabled:opacity-50"
+                >
+                  {testingApi ? '测试中...' : '测试连通性'}
+                </button>
+                {settings.cf_api_key_configured && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setClearApiKey(true);
+                      setForm({ ...form, cf_api_key: '' });
+                    }}
+                    className="h-8 px-3 rounded-full bg-white border border-zinc-200/90 text-[12px] text-rose-600 hover:bg-rose-50 transition-colors shrink-0"
+                  >
+                    清除
+                  </button>
+                )}
+              </div>
+            </div>
+          </section>
+
+          {/* 卡片 3：下载与监听 */}
+          <section
+            id="section-download"
+            className="bg-white border border-zinc-200/90 rounded-xl p-5 flex flex-col gap-4"
+          >
+            <div className="pb-3 border-b border-zinc-100">
+              <h2 className="text-[14px] font-semibold text-zinc-900">下载与监听</h2>
+            </div>
+
+            <div className="flex items-center justify-between gap-4">
+              <span className="text-[13px] font-medium text-zinc-900">多线程下载并发数</span>
+              <div className="inline-flex items-center h-8 rounded-full border border-zinc-200/90 bg-white overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setForm({
+                      ...form,
+                      download_concurrency: Math.max(1, form.download_concurrency - 1),
+                    })
+                  }
+                  className="w-8 h-full flex items-center justify-center text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 transition-colors"
+                  aria-label="减少并发数"
+                >
+                  <Minus className="w-3.5 h-3.5" />
+                </button>
+                <span className="px-3 text-[12px] font-medium text-zinc-900 min-w-[60px] text-center tabular-nums">
+                  {form.download_concurrency} 线程
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setForm({
+                      ...form,
+                      download_concurrency: Math.min(8, form.download_concurrency + 1),
+                    })
+                  }
+                  className="w-8 h-full flex items-center justify-center text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 transition-colors"
+                  aria-label="增加并发数"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+
+            <div className="pt-3 border-t border-zinc-100 flex flex-col gap-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[13px] font-medium text-zinc-900">
+                  Downloads 目录自动监听
+                </span>
+                <ToggleSwitch
+                  checked={form.watcher_enabled}
+                  onChange={(next) => setForm({ ...form, watcher_enabled: next })}
+                  ariaLabel="切换 Downloads 目录自动监听"
+                />
+              </div>
+              <input
+                type="text"
+                value={form.downloads_dir}
+                onChange={(e) => setForm({ ...form, downloads_dir: e.target.value })}
+                placeholder={`默认：${settings.resolved_downloads_dir}`}
+                className="w-full h-[34px] px-3 rounded-xl bg-white border border-zinc-200/90 text-[13px] text-zinc-900 font-mono placeholder:text-zinc-400 focus:outline-none focus:border-zinc-900 transition-colors"
+              />
+              <p className="text-[12px] text-zinc-500">
+                自动识别新下载的 .zip 与 .pak 模组包，匹配待下载提示后自动解压并备份至安全库。
+              </p>
+            </div>
+          </section>
+
+          {/* 卡片 4：启动与安全 */}
+          <section
+            id="section-safety"
+            className="bg-white border border-zinc-200/90 rounded-xl p-5 flex flex-col gap-4"
+          >
+            <div className="pb-3 border-b border-zinc-100">
+              <h2 className="text-[14px] font-semibold text-zinc-900">启动与安全</h2>
+            </div>
+
+            <div className="flex items-center justify-between gap-4">
+              <div className="flex flex-col gap-0.5">
+                <span className="text-[13px] font-medium text-zinc-900">
+                  启动 inZOI 前自动检查安全库待修复项
+                </span>
+                <span className="text-[12px] text-zinc-500">
+                  若存在丢失部署，弹出「修复并启动」预检确认。
+                </span>
+              </div>
+              <ToggleSwitch
+                checked={form.prelaunch_check_enabled}
+                onChange={(next) => setForm({ ...form, prelaunch_check_enabled: next })}
+                ariaLabel="启动前自动检查安全库"
+              />
+            </div>
+
+            <div className="pt-3 border-t border-zinc-100 flex items-center justify-between gap-4">
+              <div className="flex flex-col gap-0.5">
+                <span className="text-[13px] font-medium text-zinc-900">
+                  游戏运行时锁定高风险写盘操作
+                </span>
+                <span className="text-[12px] text-zinc-500">
+                  检测到 inZOI-Win64-Shipping.exe 运行时触发二次确认。
+                </span>
+              </div>
+              <ToggleSwitch
+                checked={form.lock_writes_when_running}
+                onChange={(next) => setForm({ ...form, lock_writes_when_running: next })}
+                ariaLabel="游戏运行时锁定高风险写盘"
+              />
+            </div>
+
+            <div className="pt-3 border-t border-zinc-100 flex flex-col gap-1.5">
+              <label className="text-[13px] font-medium text-zinc-900">
+                自定义游戏启动程序（可选）
+              </label>
+              <input
+                type="text"
+                value={form.game_executable}
+                onChange={(e) => setForm({ ...form, game_executable: e.target.value })}
+                placeholder="留空则默认通过 Steam (steam://run/2456740) 启动"
+                className="w-full h-[34px] px-3 rounded-xl bg-white border border-zinc-200/90 text-[13px] text-zinc-900 font-mono placeholder:text-zinc-400 focus:outline-none focus:border-zinc-900 transition-colors"
+              />
+            </div>
+          </section>
+
+          {/* 底部保存操作行 */}
+          <div className="flex items-center justify-between pt-1 pb-6 gap-4">
+            <div className="text-[13px]">
+              {modifiedCount > 0 ? (
+                <span className="flex items-center gap-2 text-amber-700 font-medium tabular-nums">
+                  <span className="w-2 h-2 rounded-full bg-amber-500" />
+                  <span>已修改 {modifiedCount} 项设置，尚未保存</span>
+                </span>
+              ) : (
+                <span className="text-zinc-400">所有设置均已保存</span>
+              )}
+            </div>
+            <div className="flex items-center gap-2.5">
+              <button
+                type="button"
+                disabled={modifiedCount === 0 || busyAction !== null}
+                onClick={handleReset}
+                className="h-8 px-4 rounded-full bg-white border border-zinc-200/90 text-[12px] font-medium text-zinc-700 hover:bg-zinc-100 transition-colors disabled:opacity-40"
+              >
+                撤销修改
+              </button>
+              <button
+                type="button"
+                disabled={modifiedCount === 0 || busyAction !== null}
+                onClick={() => void handleSave()}
+                className="h-8 px-4 rounded-full bg-zinc-900 hover:bg-zinc-800 text-white text-[12px] font-medium transition-colors disabled:opacity-40"
+              >
+                {busyAction === 'save-settings' ? '保存中...' : '保存设置'}
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

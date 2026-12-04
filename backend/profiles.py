@@ -12,8 +12,10 @@ from backend.models import (
     OrphanCleanupResult,
     ProfileApplyResult,
     ProfileCreateRequest,
+    ProfileDiffResult,
     ScanSnapshot,
     SettingsUpdate,
+    VaultItemKind,
 )
 from backend.vault import VaultManager
 
@@ -153,6 +155,11 @@ class ProfileManager:
                     enabled=bool(entry.get("bEnable", False)),
                     load_order=int(entry.get("LoadOrder", 0) or 0),
                 )
+            for item in self.db.list_vault_items():
+                entry = raw_mods.get(item.project_name)
+                if item.kind != VaultItemKind.pak or not isinstance(entry, dict):
+                    continue
+                vault._sync_pak_deployment(item.project_name, bool(entry.get("bEnable", False)))
         update_settings(self.paths, SettingsUpdate(active_profile_id=profile_id))
         enabled_mods = sum(
             1 for entry in raw_mods.values() if isinstance(entry, dict) and bool(entry.get("bEnable", False))
@@ -163,6 +170,48 @@ class ProfileManager:
             applied_mods=len(profile_mods),
             enabled_mods=enabled_mods,
             backup_path=None if backup is None else backup.path,
+        )
+
+    def diff_profile(self, profile_id: str) -> ProfileDiffResult:
+        row = self.db.get_profile(profile_id)
+        if row is None:
+            raise FileNotFoundError(profile_id)
+        vault = self._get_vault()
+        with vault._lock:
+            raw = vault._read_modstate_raw()
+        raw_mods = raw.get("Mods") if isinstance(raw.get("Mods"), dict) else {}
+        current: dict[str, bool] = {}
+        for item in self.db.list_vault_items():
+            current[item.project_name] = bool(item.enabled)
+        for project_name, entry in raw_mods.items():
+            if isinstance(project_name, str) and isinstance(entry, dict):
+                current[project_name] = bool(entry.get("bEnable", False))
+        profile_mods = row.get("mods") or {}
+        if not isinstance(profile_mods, dict):
+            profile_mods = {}
+        to_enable: list[str] = []
+        to_disable: list[str] = []
+        unchanged_enabled = 0
+        unchanged_disabled = 0
+        for project_name in set(current) | set(profile_mods):
+            cur_enabled = current.get(project_name, False)
+            spec = profile_mods.get(project_name)
+            target_enabled = bool(spec.get("bEnable", False)) if isinstance(spec, dict) else False
+            if cur_enabled and target_enabled:
+                unchanged_enabled += 1
+            elif not cur_enabled and not target_enabled:
+                unchanged_disabled += 1
+            elif target_enabled:
+                to_enable.append(project_name)
+            else:
+                to_disable.append(project_name)
+        return ProfileDiffResult(
+            profile_id=profile_id,
+            name=str(row.get("name") or ""),
+            to_enable=sorted(to_enable),
+            to_disable=sorted(to_disable),
+            unchanged_enabled=unchanged_enabled,
+            unchanged_disabled=unchanged_disabled,
         )
 
     def delete_profile(self, profile_id: str) -> bool:

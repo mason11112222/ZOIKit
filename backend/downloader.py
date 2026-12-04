@@ -124,12 +124,14 @@ class DownloadManager:
         snapshot: ScanSnapshot,
         mod_ids: list[int] | None = None,
         concurrency: int = 4,
+        file_overrides: dict[int, tuple[int | None, str | None, str | None]] | None = None,
     ) -> DownloadBatchStatus:
         workers = _clamp_concurrency(concurrency)
+        overrides = self._normalize_overrides(file_overrides)
         with self._lock:
             if self._current_batch is not None and self._current_batch.running:
                 raise RuntimeError("已有正在进行的下载任务，请等待完成后重试")
-            targets = self._select_targets(snapshot, mod_ids)
+            targets = self._select_targets(snapshot, mod_ids, overrides)
             target_ids = [mod.ugc_id for mod in targets if mod.ugc_id is not None]
             cf_cache = self.db.get_cf_mods(target_ids) if target_ids else {}
             started_at = _now_iso()
@@ -159,7 +161,7 @@ class DownloadManager:
                 return batch.model_copy(deep=True)
             worker = threading.Thread(
                 target=self._run_batch,
-                args=(batch.batch_id, targets, cf_cache, workers),
+                args=(batch.batch_id, targets, cf_cache, workers, overrides),
                 name=f"download-batch-{batch.batch_id}",
                 daemon=True,
             )
@@ -187,7 +189,63 @@ class DownloadManager:
         return mod.name or f"CurseForge Mod #{mod.ugc_id}"
 
     @staticmethod
-    def _select_targets(snapshot: ScanSnapshot, mod_ids: list[int] | None) -> list[ModRecord]:
+    def _normalize_overrides(
+        file_overrides: dict[int, tuple[int | None, str | None, str | None]] | None,
+    ) -> dict[int, tuple[int | None, str | None, str | None]]:
+        result: dict[int, tuple[int | None, str | None, str | None]] = {}
+        if not file_overrides:
+            return result
+        for raw_id, spec in file_overrides.items():
+            try:
+                ugc_id = int(raw_id)
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(spec, (tuple, list)) or len(spec) != 3:
+                continue
+            file_id, file_name, download_url = spec
+            try:
+                override_file_id = None if file_id is None else int(file_id)
+            except (TypeError, ValueError):
+                override_file_id = None
+            override_name = file_name.strip() if isinstance(file_name, str) and file_name.strip() else None
+            override_url = download_url.strip() if isinstance(download_url, str) and download_url.strip() else None
+            result[ugc_id] = (override_file_id, override_name, override_url)
+        return result
+
+    def _shop_target(
+        self,
+        ugc_id: int,
+        overrides: dict[int, tuple[int | None, str | None, str | None]] | None,
+    ) -> ModRecord | None:
+        meta = self.db.get_cf_mods([ugc_id]).get(ugc_id)
+        if meta is not None:
+            return ModRecord(
+                key=f"cf:{ugc_id}",
+                ugc_id=ugc_id,
+                name=meta.name,
+                presence=ModPresence.missing,
+                allow_mod_distribution=meta.allow_mod_distribution,
+                download_url=meta.download_url,
+                latest_file_name=meta.latest_file_name,
+            )
+        override = (overrides or {}).get(ugc_id)
+        if override is not None:
+            return ModRecord(
+                key=f"cf:{ugc_id}",
+                ugc_id=ugc_id,
+                name=f"CurseForge Mod #{ugc_id}",
+                presence=ModPresence.missing,
+                download_url=override[2],
+                latest_file_name=override[1],
+            )
+        return None
+
+    def _select_targets(
+        self,
+        snapshot: ScanSnapshot,
+        mod_ids: list[int] | None,
+        file_overrides: dict[int, tuple[int | None, str | None, str | None]] | None = None,
+    ) -> list[ModRecord]:
         by_id = {mod.ugc_id: mod for mod in snapshot.mods if mod.ugc_id is not None}
         if mod_ids is not None:
             targets: list[ModRecord] = []
@@ -201,10 +259,41 @@ class DownloadManager:
                     continue
                 seen.add(ugc_id)
                 mod = by_id.get(ugc_id)
+                if mod is None:
+                    mod = self._shop_target(ugc_id, file_overrides)
                 if mod is not None:
                     targets.append(mod)
             return targets
         return [mod for mod in by_id.values() if mod.presence in DOWNLOADABLE_PRESENCES]
+
+    @staticmethod
+    def _apply_override(
+        mod: ModRecord,
+        cf_meta: CurseForgeMeta | None,
+        override: tuple[int | None, str | None, str | None] | None,
+    ) -> tuple[ModRecord, CurseForgeMeta | None]:
+        if override is None:
+            return mod, cf_meta
+        override_file_id, override_file_name, override_url = override
+        if cf_meta is not None:
+            cf_meta = cf_meta.model_copy(deep=True)
+            if override_file_id is not None:
+                cf_meta.latest_file_id = override_file_id
+            if override_file_name:
+                cf_meta.latest_file_name = override_file_name
+            if override_url:
+                cf_meta.download_url = override_url
+            elif override_file_id is not None:
+                cf_meta.download_url = None
+                mod = mod.model_copy(update={"download_url": None})
+        else:
+            mod = mod.model_copy(
+                update={
+                    "download_url": None if (override_file_id is not None and not override_url) else override_url,
+                    "latest_file_name": override_file_name or mod.latest_file_name,
+                }
+            )
+        return mod, cf_meta
 
     def _run_batch(
         self,
@@ -212,14 +301,22 @@ class DownloadManager:
         targets: list[ModRecord],
         cf_cache: dict[int, CurseForgeMeta],
         workers: int,
+        file_overrides: dict[int, tuple[int | None, str | None, str | None]] | None = None,
     ) -> None:
+        overrides = file_overrides or {}
         executor = ThreadPoolExecutor(max_workers=workers, thread_name_prefix=f"dl-{batch_id}")
         with self._lock:
             if self._current_batch is not None and self._current_batch.batch_id == batch_id:
                 self._executor = executor
         try:
             futures = [
-                executor.submit(self._download_one, batch_id, mod, cf_cache.get(mod.ugc_id or 0))
+                executor.submit(
+                    self._download_one,
+                    batch_id,
+                    mod,
+                    cf_cache.get(mod.ugc_id or 0),
+                    overrides.get(mod.ugc_id) if mod.ugc_id is not None else None,
+                )
                 for mod in targets
             ]
             for future in futures:
@@ -383,10 +480,12 @@ class DownloadManager:
         batch_id: str,
         mod: ModRecord,
         cf_meta: CurseForgeMeta | None,
+        file_override: tuple[int | None, str | None, str | None] | None = None,
     ) -> None:
         ugc_id = mod.ugc_id
         if ugc_id is None:
             return
+        mod, cf_meta = self._apply_override(mod, cf_meta, file_override)
         display_name = self._display_name(mod, cf_meta)
         try:
             settings = self._get_settings()

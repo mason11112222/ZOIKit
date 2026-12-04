@@ -1,697 +1,309 @@
-import { useEffect, useMemo, useState } from 'react';
-import type { ReactNode } from 'react';
-import {
-  CheckCircle2,
-  DatabaseBackup,
-  FileJson,
-  FileStack,
-  GitCompareArrows,
-  History,
-  Layers,
-  Loader2,
-  PackageOpen,
-  Play,
-  RefreshCw,
-  Save,
-  ShieldOff,
-  Trash2,
-} from 'lucide-react';
+import { ArrowLeftRight, Trash2 } from 'lucide-react';
+import { useMemo, useState } from 'react';
+import { ConfirmDialog } from '../components/ConfirmDialog';
 import type {
-  BackupRecord,
   ModProfileRecord,
   ProfileCreateMode,
-  ProfileCreateRequest,
+  ProfileDiffResult,
   ScanSnapshot,
 } from '../types';
 
 interface ProfilesPageProps {
   snapshot: ScanSnapshot;
   profiles: ModProfileRecord[];
-  backups: BackupRecord[];
   busyAction: string | null;
-  onCreateProfile: (req: ProfileCreateRequest) => Promise<void>;
-  onCaptureProfile: (profileId: string) => Promise<void>;
-  onApplyProfile: (profileId: string) => Promise<void>;
-  onDeleteProfile: (profileId: string) => Promise<void>;
-  onBackupModstate: () => Promise<void>;
-  onRefreshProfiles: () => Promise<void>;
+  onCreateProfile: (name: string, description: string, mode: ProfileCreateMode) => Promise<void>;
+  onCaptureProfile: (profile: ModProfileRecord) => Promise<void>;
+  onApplyProfile: (profile: ModProfileRecord) => Promise<void>;
+  onDeleteProfile: (profile: ModProfileRecord) => Promise<void>;
+  onPreviewDiff: (profile: ModProfileRecord) => Promise<ProfileDiffResult | null>;
 }
 
-const CARD = 'rounded-xl border border-white/10 bg-[#181A1F]';
-const INPUT_CLASS =
-  'h-9 w-full rounded-lg border border-white/10 bg-[#20232A] px-3 text-sm text-[#ECEEF2] outline-none transition placeholder:text-[#949BA8]/70 focus:border-[#E86F51]/60 focus:ring-2 focus:ring-[#E86F51]/20 disabled:cursor-not-allowed disabled:opacity-50';
-const PRIMARY_BTN =
-  'inline-flex h-8 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-[#E86F51] px-3 text-xs font-medium text-white transition hover:bg-[#D85E40] disabled:cursor-not-allowed disabled:opacity-50';
-const SECONDARY_BTN =
-  'inline-flex h-8 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-white/10 bg-[#20232A] px-3 text-xs font-medium text-[#ECEEF2] transition hover:border-white/20 hover:bg-[#262A32] disabled:cursor-not-allowed disabled:opacity-50';
-
-const MODE_OPTIONS: { value: ProfileCreateMode; label: string; hint: string; icon: ReactNode }[] = [
-  {
-    value: 'current',
-    label: '从当前状态保存',
-    hint: '记录当前 modstate.json 全部启停与加载顺序',
-    icon: <GitCompareArrows className="size-3.5" />,
-  },
-  {
-    value: 'main_save',
-    label: '仅主存档 Mod',
-    hint: '仅启用主存档引用 Mod，其余全部停用',
-    icon: <Layers className="size-3.5" />,
-  },
-  {
-    value: 'vanilla',
-    label: '纯净排查',
-    hint: '所有 Mod 设为停用，用于排查闪退冲突',
-    icon: <ShieldOff className="size-3.5" />,
-  },
-];
-
-function errorText(error: unknown): string {
-  return error instanceof Error && error.message.length > 0 ? error.message : '操作失败，请重试';
+function formatUpdated(iso: string): string {
+  if (!iso) return '未知时间';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso.slice(0, 16).replace('T', ' ');
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
+    d.getDate(),
+  ).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(
+    d.getMinutes(),
+  ).padStart(2, '0')}`;
 }
 
-function formatTime(iso: string): string {
-  if (!iso) return '—';
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return iso;
-  return date.toLocaleString('zh-CN', { hour12: false });
-}
-
-function formatSize(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes < 0) return '—';
-  if (bytes < 1024) return `${Math.round(bytes)} B`;
-  const kb = bytes / 1024;
-  if (kb < 1024) return `${kb >= 100 ? Math.round(kb) : kb.toFixed(1)} KB`;
-  const mb = kb / 1024;
-  if (mb < 1024) return `${mb >= 100 ? Math.round(mb) : mb.toFixed(1)} MB`;
-  return `${(mb / 1024).toFixed(2)} GB`;
-}
-
-function Spinner() {
-  return <RefreshCw className="size-3.5 shrink-0 animate-spin" />;
-}
-
-function SectionCard({
-  title,
-  icon,
-  meta,
-  children,
-}: {
-  title: string;
-  icon: ReactNode;
-  meta?: ReactNode;
-  children: ReactNode;
-}) {
-  return (
-    <section className={`${CARD} flex flex-col`}>
-      <header className="flex items-center justify-between gap-3 border-b border-white/10 px-4 py-3">
-        <div className="flex min-w-0 items-center gap-2">
-          <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-[#20232A] text-[#ECEEF2]">
-            {icon}
-          </span>
-          <h2 className="truncate text-sm font-semibold text-[#ECEEF2]">{title}</h2>
-        </div>
-        {meta ? <div className="shrink-0 text-xs text-[#949BA8]">{meta}</div> : null}
-      </header>
-      <div className="flex-1 p-4">{children}</div>
-    </section>
-  );
-}
-
-function CountBadge({ value }: { value: number }) {
-  return (
-    <span className="rounded-full bg-white/[0.06] px-1.5 py-px text-[10px] font-semibold text-[#949BA8] tabular-nums">
-      {value}
-    </span>
-  );
-}
-
-function StatCell({ label, value, title }: { label: string; value: ReactNode; title?: string }) {
-  return (
-    <div className="min-w-0">
-      <p className="text-[10px] text-[#949BA8]">{label}</p>
-      <p className="truncate text-[11px] text-[#ECEEF2] tabular-nums" title={title}>
-        {value}
-      </p>
-    </div>
-  );
-}
-
-interface ProfileCardProps {
-  profile: ModProfileRecord;
-  busyAction: string | null;
-  onCapture: (profileId: string) => Promise<void>;
-  onApply: (profileId: string) => Promise<void>;
-  onDelete: (profileId: string) => Promise<void>;
-  onError: (message: string) => void;
-  onReview: (message: string) => void;
-}
-
-function ProfileCard({
-  profile,
-  busyAction,
-  onCapture,
-  onApply,
-  onDelete,
-  onError,
-  onReview,
-}: ProfileCardProps) {
-  const [confirming, setConfirming] = useState(false);
-  const applyKey = `profile-apply:${profile.profile_id}`;
-  const captureKey = `profile-capture:${profile.profile_id}`;
-  const deleteKey = `profile-delete:${profile.profile_id}`;
-  const applying = busyAction === applyKey;
-  const capturing = busyAction === captureKey;
-  const deleting = busyAction === deleteKey;
-  const globalBusy = busyAction !== null;
-  const disabled = globalBusy || applying || capturing || deleting;
-  const percent =
-    profile.total_mods > 0
-      ? Math.max(0, Math.min(100, Math.round((profile.enabled_mods / profile.total_mods) * 100)))
-      : 0;
-
-  useEffect(() => {
-    if (!confirming) return;
-    const timer = window.setTimeout(() => setConfirming(false), 5000);
-    return () => window.clearTimeout(timer);
-  }, [confirming]);
-
-  useEffect(() => {
-    if (deleting) setConfirming(false);
-  }, [deleting]);
-
-  const handleApply = () => {
-    if (disabled) return;
-    void onApply(profile.profile_id)
-      .then(() => onReview(`已应用配置集：${profile.name}`))
-      .catch((cause: unknown) => onError(`应用 ${profile.name} 失败：${errorText(cause)}`));
-  };
-
-  const handleCapture = () => {
-    if (disabled) return;
-    void onCapture(profile.profile_id)
-      .then(() => onReview(`已用当前 modstate.json 覆盖 ${profile.name}`))
-      .catch((cause: unknown) => onError(`覆盖更新 ${profile.name} 失败：${errorText(cause)}`));
-  };
-
-  const handleDelete = () => {
-    if (disabled) return;
-    setConfirming(false);
-    void onDelete(profile.profile_id)
-      .then(() => onReview(`已删除配置集：${profile.name}`))
-      .catch((cause: unknown) => onError(`删除 ${profile.name} 失败：${errorText(cause)}`));
-  };
-
-  return (
-    <article
-      className={`flex flex-col gap-3 rounded-lg border p-3 transition ${
-        profile.is_active
-          ? 'border-[#3FB984]/30 bg-[#3FB984]/[0.04]'
-          : 'border-white/10 bg-[#20232A] hover:border-white/20'
-      }`}
-    >
-      <div className="flex items-start justify-between gap-2">
-        <div className="min-w-0 space-y-1">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <h3 className="truncate text-sm font-semibold text-[#ECEEF2]" title={profile.name}>
-              {profile.name}
-            </h3>
-            {profile.is_active ? (
-              <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[#3FB984]/30 bg-[#3FB984]/10 px-2 py-0.5 text-[10px] font-medium text-[#3FB984]">
-                <span className="size-1.5 rounded-full bg-[#3FB984]" />
-                当前生效
-              </span>
-            ) : null}
-          </div>
-          {profile.description ? (
-            <p className="line-clamp-2 text-[11px] leading-4 text-[#949BA8]" title={profile.description}>
-              {profile.description}
-            </p>
-          ) : null}
-        </div>
-        <span className="flex size-7 shrink-0 items-center justify-center rounded-md border border-white/10 bg-[#111215]/60 text-[#949BA8]">
-          <Layers className="size-3.5" />
-        </span>
-      </div>
-
-      <div className="space-y-2">
-        <div className="flex items-end justify-between gap-2 text-[11px]">
-          <span className="text-[#949BA8]">启用 Mod</span>
-          <span className="font-semibold text-[#ECEEF2] tabular-nums">
-            <span className={profile.is_active ? 'text-[#3FB984]' : 'text-[#E86F51]'}>
-              {profile.enabled_mods}
-            </span>
-            <span className="text-[#949BA8]"> / {profile.total_mods}</span>
-          </span>
-        </div>
-        <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/10">
-          <div
-            className={`h-full rounded-full transition-[width] duration-500 ${
-              profile.is_active ? 'bg-[#3FB984]' : 'bg-[#E86F51]'
-            }`}
-            style={{ width: `${percent}%` }}
-          />
-        </div>
-        <div className="grid grid-cols-3 gap-2 border-t border-white/5 pt-2">
-          <StatCell label="启用情况" value={`${profile.enabled_mods} / ${profile.total_mods}`} />
-          <StatCell
-            label="游戏版本"
-            value={profile.game_version || '—'}
-            title={profile.game_version || undefined}
-          />
-          <StatCell label="更新于" value={formatTime(profile.updated_at)} title={formatTime(profile.updated_at)} />
-        </div>
-      </div>
-
-      <div className="flex flex-wrap items-center gap-1.5">
-        {profile.is_active ? (
-          <>
-            <button
-              type="button"
-              onClick={handleApply}
-              disabled={disabled}
-              title="重新写入 modstate.json"
-              className="inline-flex h-8 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-[#3FB984]/30 bg-[#3FB984]/10 px-3 text-xs font-medium text-[#3FB984] transition hover:border-[#3FB984]/50 hover:bg-[#3FB984]/15 disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              {applying ? <Spinner /> : <Play className="size-3.5" />}
-              重新应用
-            </button>
-            <button
-              type="button"
-              onClick={handleCapture}
-              disabled={disabled}
-              className="inline-flex h-8 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-white/10 bg-[#181A1F] px-3 text-xs font-medium text-[#ECEEF2] transition hover:border-white/20 hover:bg-[#262A32] disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              {capturing ? <Spinner /> : <Save className="size-3.5" />}
-              覆盖更新
-            </button>
-          </>
-        ) : (
-          <>
-            <button type="button" onClick={handleApply} disabled={disabled} className={PRIMARY_BTN}>
-              {applying ? <Spinner /> : <Play className="size-3.5" />}
-              切换应用
-            </button>
-            <button type="button" onClick={handleCapture} disabled={disabled} className={SECONDARY_BTN}>
-              {capturing ? <Spinner /> : <Save className="size-3.5" />}
-              覆盖更新
-            </button>
-          </>
-        )}
-        <span className="flex-1" />
-        {confirming ? (
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={handleDelete}
-              disabled={disabled}
-              className="inline-flex h-8 items-center justify-center gap-1 whitespace-nowrap rounded-lg bg-[#E05A5A] px-3 text-xs font-medium text-white transition hover:bg-[#E05A5A]/85 disabled:cursor-not-allowed disabled:opacity-40"
-            >
-              {deleting ? <Loader2 className="size-3 animate-spin" /> : <Trash2 className="size-3" />}
-              确认删除
-            </button>
-            <button
-              type="button"
-              onClick={() => setConfirming(false)}
-              className="inline-flex h-8 items-center justify-center rounded-lg border border-white/10 bg-[#181A1F] px-3 text-xs font-medium text-[#949BA8] transition hover:text-[#ECEEF2]"
-            >
-              取消
-            </button>
-          </div>
-        ) : (
-          <button
-            type="button"
-            aria-label={`删除配置集 ${profile.name}`}
-            title="删除配置集"
-            onClick={() => setConfirming(true)}
-            disabled={disabled}
-            className="inline-flex size-8 items-center justify-center rounded-lg border border-white/10 bg-[#181A1F] text-[#949BA8] transition hover:border-[#E05A5A]/40 hover:bg-[#E05A5A]/10 hover:text-[#E05A5A] disabled:cursor-not-allowed disabled:opacity-40"
-          >
-            <Trash2 className="size-3.5" />
-          </button>
-        )}
-      </div>
-    </article>
-  );
-}
-
-export default function ProfilesPage({
+export function ProfilesPage({
   snapshot,
   profiles,
-  backups,
   busyAction,
   onCreateProfile,
   onCaptureProfile,
   onApplyProfile,
   onDeleteProfile,
-  onBackupModstate,
-  onRefreshProfiles,
+  onPreviewDiff,
 }: ProfilesPageProps) {
+  const [mode, setMode] = useState<ProfileCreateMode>('current');
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
-  const [mode, setMode] = useState<ProfileCreateMode>('current');
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [diffPreview, setDiffPreview] = useState<ProfileDiffResult | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<ModProfileRecord | null>(null);
 
-  const gameVersion = snapshot.health.game_version || '未知';
-  const activeProfile = profiles.find((profile) => profile.is_active) ?? null;
-  const creating = busyAction === 'profile-create';
-  const backingUp = busyAction === 'backup';
-  const refreshing = busyAction === 'profiles-refresh';
-  const busy = busyAction !== null;
-
-  const sortedProfiles = useMemo(
-    () =>
-      [...profiles].sort((a, b) => {
-        if (a.is_active !== b.is_active) return a.is_active ? -1 : 1;
-        return b.updated_at.localeCompare(a.updated_at);
-      }),
-    [profiles],
+  const enabledCount = useMemo(
+    () => snapshot.mods.filter((m) => m.presence !== 'missing' && m.enabled).length,
+    [snapshot.mods],
   );
 
-  const sortedBackups = useMemo(
-    () =>
-      [...backups].sort(
-        (a, b) => b.created_at.localeCompare(a.created_at) || b.filename.localeCompare(a.filename),
-      ),
-    [backups],
-  );
-
-  const trimmedName = name.trim();
-  const canSubmit = trimmedName.length > 0 && !busy;
-
-  useEffect(() => {
-    if (!notice) return;
-    const timer = window.setTimeout(() => setNotice(null), 5000);
-    return () => window.clearTimeout(timer);
-  }, [notice]);
-
-  const handleSubmit = () => {
-    if (!canSubmit) return;
-    setError(null);
-    setNotice(null);
-    const trimmedDescription = description.trim();
-    const req: ProfileCreateRequest = {
-      name: trimmedName,
-      mode,
-      ...(trimmedDescription.length > 0 ? { description: trimmedDescription } : {}),
-    };
-    void onCreateProfile(req)
-      .then(() => {
-        setName('');
-        setDescription('');
-        setMode('current');
-        setNotice(`已保存配置集：${trimmedName}`);
-      })
-      .catch((cause: unknown) => setError(`创建配置集失败：${errorText(cause)}`));
+  const handleCreate = async () => {
+    const trimmed = name.trim();
+    if (!trimmed) return;
+    await onCreateProfile(trimmed, description.trim(), mode);
+    setName('');
+    setDescription('');
   };
 
-  const handleBackup = () => {
-    if (busy) return;
-    setError(null);
-    setNotice(null);
-    void onBackupModstate()
-      .then(() => setNotice('已创建 modstate.json 备份'))
-      .catch((cause: unknown) => setError(`备份 modstate.json 失败：${errorText(cause)}`));
+  const handleDiff = async (profile: ModProfileRecord) => {
+    const res = await onPreviewDiff(profile);
+    if (res) setDiffPreview(res);
   };
 
-  const handleRefresh = () => {
-    if (busy) return;
-    setError(null);
-    void onRefreshProfiles().catch((cause: unknown) => setError(`刷新失败：${errorText(cause)}`));
-  };
+  const templates: { id: ProfileCreateMode; title: string; desc: string }[] = [
+    {
+      id: 'current',
+      title: '从当前状态保存',
+      desc: `完整捕获当前 ${enabledCount} 个已启用模组与加载顺序。`,
+    },
+    {
+      id: 'main_save',
+      title: '仅主存档 Mod',
+      desc: `仅启用主存档${
+        snapshot.health.main_save_id ? `「${snapshot.health.main_save_id}」` : ''
+      }必需的 ${snapshot.health.main_save_total_mods} 个模组。`,
+    },
+    {
+      id: 'vanilla',
+      title: '纯净排查 (0 Mod)',
+      desc: '全部停用以排查游戏闪退或版本更新冲突。',
+    },
+  ];
 
   return (
-    <div className="space-y-4">
-      <section className={`${CARD} grid grid-cols-1 gap-4 p-4 sm:grid-cols-3`}>
-        <div className="min-w-0 space-y-1">
-          <p className="text-[11px] text-[#949BA8]">当前游戏版本</p>
-          <p className="truncate text-lg font-semibold leading-7 text-[#ECEEF2] tabular-nums" title={gameVersion}>
-            {gameVersion}
-          </p>
-          <p className="text-[10px] text-[#949BA8]/80">来自 modstate.json 的 GameVersion</p>
-        </div>
-        <div className="min-w-0 space-y-1">
-          <p className="text-[11px] text-[#949BA8]">当前生效配置集</p>
-          <div className="flex min-w-0 items-center gap-1.5">
-            {activeProfile ? (
-              <>
-                <CheckCircle2 className="size-4 shrink-0 text-[#3FB984]" />
-                <p className="truncate text-lg font-semibold leading-7 text-[#3FB984]" title={activeProfile.name}>
-                  {activeProfile.name}
-                </p>
-              </>
-            ) : (
-              <p className="truncate text-lg font-semibold leading-7 text-[#949BA8]">未指定</p>
-            )}
-          </div>
-          <p className="text-[10px] text-[#949BA8]/80">
-            {activeProfile
-              ? `启用 ${activeProfile.enabled_mods} / ${activeProfile.total_mods} 个 Mod`
-              : '应用任一配置集后将自动标记'}
-          </p>
-        </div>
-        <div className="min-w-0 space-y-1">
-          <p className="text-[11px] text-[#949BA8]">已保存配置集</p>
-          <p className="text-lg font-semibold leading-7 text-[#ECEEF2] tabular-nums">{profiles.length}</p>
-          <p className="text-[10px] text-[#949BA8]/80 tabular-nums">modstate.json 备份 {backups.length} 份</p>
-        </div>
-      </section>
-
-      <SectionCard
-        title="新建配置集"
-        icon={<FileStack className="size-3.5" />}
-        meta={<span>游戏版本 {gameVersion}</span>}
-      >
-        <form
-          className="space-y-4"
-          onSubmit={(event) => {
-            event.preventDefault();
-            handleSubmit();
-          }}
-        >
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-            <label className="block space-y-1.5">
-              <span className="text-[11px] font-medium text-[#949BA8]">
-                配置集名称 <span className="text-[#E86F51]">*</span>
-              </span>
-              <input
-                type="text"
-                value={name}
-                onChange={(event) => setName(event.target.value)}
-                placeholder="主存档配置 / 拍照配置 / 纯净排查"
-                maxLength={60}
-                disabled={creating}
-                autoComplete="off"
-                className={INPUT_CLASS}
-              />
-            </label>
-            <label className="block space-y-1.5">
-              <span className="text-[11px] font-medium text-[#949BA8]">说明（可选）</span>
-              <input
-                type="text"
-                value={description}
-                onChange={(event) => setDescription(event.target.value)}
-                placeholder="记录用途，例如：拍照专用，含全部外观 Mod"
-                maxLength={160}
-                disabled={creating}
-                autoComplete="off"
-                className={INPUT_CLASS}
-              />
-            </label>
-          </div>
-
-          <div className="space-y-1.5">
-            <p className="text-[11px] font-medium text-[#949BA8]">保存方式</p>
-            <div role="radiogroup" aria-label="配置集保存方式" className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-              {MODE_OPTIONS.map((option) => {
-                const selected = mode === option.value;
-                return (
-                  <label
-                    key={option.value}
-                    className={`flex cursor-pointer items-start gap-2.5 rounded-lg border p-3 transition ${
-                      selected
-                        ? 'border-[#E86F51]/50 bg-[#E86F51]/10'
-                        : 'border-white/10 bg-[#20232A] hover:border-white/20'
-                    }`}
-                  >
-                    <input
-                      type="radio"
-                      name="profile-create-mode"
-                      value={option.value}
-                      checked={selected}
-                      disabled={creating}
-                      onChange={() => setMode(option.value)}
-                      className="peer sr-only"
-                    />
-                    <span
-                      aria-hidden="true"
-                      className={`mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full border transition ${
-                        selected ? 'border-[#E86F51]' : 'border-white/25'
-                      }`}
-                    >
-                      <span
-                        className={`size-2 rounded-full transition ${selected ? 'bg-[#E86F51]' : 'bg-transparent'}`}
-                      />
-                    </span>
-                    <span className="min-w-0 space-y-0.5">
-                      <span
-                        className={`flex items-center gap-1.5 text-xs font-medium ${
-                          selected ? 'text-[#E86F51]' : 'text-[#ECEEF2]'
-                        }`}
-                      >
-                        {option.icon}
-                        {option.label}
-                      </span>
-                      <span className="block text-[10px] leading-4 text-[#949BA8]">{option.hint}</span>
-                    </span>
-                  </label>
-                );
-              })}
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <p className="text-[10px] text-[#949BA8]/80">
-              保存时会读取当前 <span className="font-mono">modstate.json</span>，不会立即改动游戏状态
-            </p>
-            <button
-              type="submit"
-              disabled={!canSubmit}
-              className={`${PRIMARY_BTN} h-9 px-4`}
-            >
-              {creating ? <Spinner /> : <Save className="size-3.5" />}
-              {creating ? '保存中…' : '保存配置集'}
-            </button>
-          </div>
-        </form>
-      </SectionCard>
-
-      {error ? (
-        <div
-          role="alert"
-          className="flex items-start justify-between gap-3 rounded-xl border border-[#E05A5A]/30 bg-[#E05A5A]/10 px-4 py-2.5 text-xs text-[#E05A5A]"
-        >
-          <span className="break-all">{error}</span>
-          <button
-            type="button"
-            onClick={() => setError(null)}
-            className="shrink-0 font-medium underline underline-offset-2 transition hover:opacity-80"
-          >
-            关闭
-          </button>
-        </div>
-      ) : null}
-      {notice ? (
-        <div
-          role="status"
-          className="flex items-start justify-between gap-3 rounded-xl border border-[#3FB984]/30 bg-[#3FB984]/10 px-4 py-2.5 text-xs text-[#3FB984]"
-        >
-          <span className="break-all">{notice}</span>
-          <button
-            type="button"
-            onClick={() => setNotice(null)}
-            className="shrink-0 font-medium underline underline-offset-2 transition hover:opacity-80"
-          >
-            关闭
-          </button>
-        </div>
-      ) : null}
-
-      <SectionCard
-        title="已保存的配置集"
-        icon={<Layers className="size-3.5" />}
-        meta={<CountBadge value={profiles.length} />}
-      >
-        {profiles.length === 0 ? (
-          <div className="flex flex-col items-center gap-3 px-6 py-10 text-center">
-            <span className="flex size-12 items-center justify-center rounded-full border border-white/10 bg-[#20232A] text-[#949BA8]">
-              <PackageOpen className="size-6" />
+    <div className="px-8 py-6">
+      <div className="max-w-[1160px] mx-auto flex flex-col gap-5">
+        {/* 1. 新建配置集引导卡 */}
+        <section className="bg-white border border-zinc-200/90 rounded-xl p-5 flex flex-col gap-4">
+          <div className="flex items-center justify-between">
+            <h2 className="text-[14px] font-semibold text-zinc-900">新建配置集</h2>
+            <span className="px-2 py-0.5 rounded bg-zinc-100 text-zinc-600 text-[11px] font-medium">
+              目标文件：modstate.json
             </span>
-            <div className="space-y-1">
-              <p className="text-sm font-semibold text-[#ECEEF2]">还没有保存任何配置集</p>
-              <p className="text-xs text-[#949BA8]">
-                在上方填写名称并选择保存方式，把当前 Mod 启停与加载顺序固定下来，之后可一键切换
-              </p>
-            </div>
           </div>
-        ) : (
-          <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
-            {sortedProfiles.map((profile) => (
-              <ProfileCard
-                key={profile.profile_id}
-                profile={profile}
-                busyAction={busyAction}
-                onCapture={onCaptureProfile}
-                onApply={onApplyProfile}
-                onDelete={onDeleteProfile}
-                onError={(message) => setError(message)}
-                onReview={(message) => {
-                  setError(null);
-                  setNotice(message);
-                }}
-              />
-            ))}
-          </div>
-        )}
-      </SectionCard>
 
-      <SectionCard
-        title="modstate.json 自动备份记录"
-        icon={<DatabaseBackup className="size-3.5" />}
-        meta={
-          <div className="flex items-center gap-1.5">
-            <span className="tabular-nums">{backups.length} 份</span>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            {templates.map((tpl) => {
+              const selected = mode === tpl.id;
+              return (
+                <button
+                  key={tpl.id}
+                  type="button"
+                  onClick={() => setMode(tpl.id)}
+                  className={`text-left p-3.5 rounded-xl border transition-all duration-150 flex flex-col gap-1.5 ${
+                    selected
+                      ? 'border-zinc-900 bg-[#FAFAFA]'
+                      : 'border-zinc-200/90 bg-white hover:border-zinc-400'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[13px] font-semibold text-zinc-900">{tpl.title}</span>
+                    {selected && (
+                      <span className="px-2 py-0.5 rounded-full bg-zinc-900 text-white text-[10px] font-medium">
+                        已选
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[12px] text-zinc-500 leading-relaxed">{tpl.desc}</p>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3 pt-1">
+            <input
+              type="text"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') void handleCreate();
+              }}
+              placeholder="输入新配置集名称，例如：冬季建筑拍照方案..."
+              className="flex-1 min-w-[220px] h-8 px-3 rounded-xl bg-white border border-zinc-200/90 text-[13px] text-zinc-900 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-900 transition-colors"
+            />
+            <input
+              type="text"
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              placeholder="备注说明（可选）"
+              className="w-64 h-8 px-3 rounded-xl bg-white border border-zinc-200/90 text-[13px] text-zinc-900 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-900 transition-colors"
+            />
             <button
               type="button"
-              onClick={handleBackup}
-              disabled={busy}
-              className="inline-flex h-7 items-center justify-center gap-1 rounded-md border border-[#E86F51]/50 bg-[#E86F51]/10 px-2 text-[11px] font-medium text-[#E86F51] transition hover:bg-[#E86F51]/15 disabled:cursor-not-allowed disabled:opacity-40"
+              disabled={!name.trim() || busyAction !== null}
+              onClick={() => void handleCreate()}
+              className="h-8 px-4 rounded-full bg-zinc-900 hover:bg-zinc-800 text-white text-[12px] font-medium transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
             >
-              {backingUp ? <Loader2 className="size-3 animate-spin" /> : <Save className="size-3" />}
-              立即备份
-            </button>
-            <button
-              type="button"
-              onClick={handleRefresh}
-              disabled={busy}
-              className="inline-flex h-7 items-center justify-center gap-1 rounded-md border border-white/10 bg-[#20232A] px-2 text-[11px] font-medium text-[#949BA8] transition hover:border-white/20 hover:text-[#ECEEF2] disabled:cursor-not-allowed disabled:opacity-40"
-            >
-              <RefreshCw className={`size-3 ${refreshing ? 'animate-spin' : ''}`} />
-              刷新列表
+              创建配置集
             </button>
           </div>
-        }
-      >
-        {sortedBackups.length === 0 ? (
-          <div className="flex flex-col items-center gap-2 px-6 py-8 text-center">
-            <History className="size-6 text-[#949BA8]" />
-            <p className="text-sm text-[#ECEEF2]">暂无自动备份记录</p>
-            <p className="text-xs text-[#949BA8]">
-              应用配置集或自愈恢复前会自动备份 modstate.json，也可点击「立即备份」手动创建
-            </p>
+        </section>
+
+        {/* 2. 已保存的配置集列表 */}
+        <section className="flex flex-col gap-3">
+          <div className="flex items-center justify-between">
+            <h2 className="text-[14px] font-semibold text-zinc-900 tabular-nums">
+              已保存的配置集 ({profiles.length})
+            </h2>
+            <span className="text-[12px] text-zinc-400">安全库自动备份 · 切换前写入快照</span>
           </div>
-        ) : (
-          <ul className="max-h-80 divide-y divide-white/5 overflow-y-auto rounded-lg border border-white/10 bg-[#20232A]">
-            {sortedBackups.map((backup) => (
-              <li key={backup.path || backup.filename} className="flex items-center gap-3 px-3 py-2">
-                <span className="flex size-6 shrink-0 items-center justify-center rounded-md border border-white/10 bg-[#111215]/60 text-[#949BA8]">
-                  <FileJson className="size-3.5" />
-                </span>
-                <div className="min-w-0 flex-1">
-                  <p className="truncate font-mono text-[11px] text-[#ECEEF2]" title={backup.path}>
-                    {backup.filename}
-                  </p>
-                  <p className="text-[10px] text-[#949BA8]/80 tabular-nums">{formatTime(backup.created_at)}</p>
+
+          {profiles.length === 0 ? (
+            <div className="bg-white border border-zinc-200/90 rounded-xl px-5 py-10 text-center text-[13px] text-zinc-400">
+              尚未创建任何 Mod 配置集，可在上方选择模板并保存当前状态。
+            </div>
+          ) : (
+            profiles.map((profile) => (
+              <div
+                key={profile.profile_id}
+                className="bg-white border border-zinc-200/90 rounded-xl px-5 py-4 flex flex-wrap items-center justify-between gap-4 hover:border-zinc-300 transition-colors"
+              >
+                <div className="flex flex-col gap-1 min-w-0">
+                  <div className="flex items-center gap-2.5">
+                    <span className="text-[14px] font-semibold text-zinc-900 truncate">
+                      {profile.name}
+                    </span>
+                    {profile.is_active && (
+                      <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 text-[11px] font-medium">
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                        <span>当前生效</span>
+                      </span>
+                    )}
+                  </div>
+                  {profile.description && (
+                    <p className="text-[13px] text-zinc-600 truncate">{profile.description}</p>
+                  )}
+                  <div className="text-[12px] text-zinc-400 tabular-nums">
+                    {profile.enabled_mods} / {profile.total_mods} 已启用
+                    {profile.game_version ? ` · 版本 ${profile.game_version}` : ''} · 更新于{' '}
+                    {formatUpdated(profile.updated_at)}
+                  </div>
                 </div>
-                <span className="shrink-0 rounded border border-white/10 bg-white/[0.04] px-1.5 py-0.5 font-mono text-[10px] text-[#949BA8] tabular-nums">
-                  {formatSize(backup.size_bytes)}
-                </span>
-              </li>
-            ))}
-          </ul>
+
+                <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                  {profile.is_active ? (
+                    <span className="h-8 px-3.5 rounded-full bg-zinc-100 text-zinc-600 text-[12px] font-medium inline-flex items-center">
+                      已应用
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={busyAction !== null}
+                      onClick={() => void onApplyProfile(profile)}
+                      className="h-8 px-4 rounded-full bg-zinc-900 hover:bg-zinc-800 text-white text-[12px] font-medium transition-colors disabled:opacity-50"
+                    >
+                      设为生效
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={busyAction !== null}
+                    onClick={() => void onCaptureProfile(profile)}
+                    className="h-8 px-3.5 rounded-full bg-white border border-zinc-200/90 text-zinc-700 hover:bg-zinc-100 hover:text-zinc-900 text-[12px] font-medium transition-colors disabled:opacity-50"
+                  >
+                    覆盖捕获当前状态
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busyAction !== null}
+                    onClick={() => void handleDiff(profile)}
+                    className="h-8 px-3.5 rounded-full bg-zinc-100 text-zinc-800 hover:bg-zinc-200/70 text-[12px] font-medium transition-colors disabled:opacity-50"
+                  >
+                    预览差异
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busyAction !== null}
+                    onClick={() => setPendingDelete(profile)}
+                    title="删除配置集"
+                    className="w-8 h-8 rounded-full flex items-center justify-center text-zinc-400 hover:bg-rose-50 hover:text-rose-600 transition-colors disabled:opacity-50"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+            ))
+          )}
+        </section>
+
+        {/* 3. 底部内联差异预览条 */}
+        {diffPreview && (
+          <section className="bg-[#FAFAFA] border border-zinc-200/90 rounded-xl px-4 py-3.5 flex flex-col gap-2">
+            <div className="flex items-center justify-between gap-4">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <ArrowLeftRight className="w-4 h-4 text-zinc-600 shrink-0" />
+                <p className="text-[12px] text-zinc-600 truncate tabular-nums">
+                  <span className="font-semibold text-zinc-900">
+                    预览「{diffPreview.name}」：
+                  </span>
+                  将启用 <strong className="text-emerald-700">{diffPreview.to_enable.length}</strong>{' '}
+                  个 · 将停用 <strong className="text-rose-600">{diffPreview.to_disable.length}</strong>{' '}
+                  个 · 保持启用 {diffPreview.unchanged_enabled} 个 · 切换前自动写入 modstate.json 快照
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDiffPreview(null)}
+                className="text-[11px] text-zinc-400 hover:text-zinc-800 shrink-0"
+              >
+                收起
+              </button>
+            </div>
+            {(diffPreview.to_enable.length > 0 || diffPreview.to_disable.length > 0) && (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-2 border-t border-zinc-200/60 text-[11px]">
+                <div>
+                  <div className="text-emerald-700 font-medium mb-1">
+                    将启用 ({diffPreview.to_enable.length})
+                  </div>
+                  <div className="text-zinc-600 font-mono truncate">
+                    {diffPreview.to_enable.slice(0, 6).join('、') || '无'}
+                    {diffPreview.to_enable.length > 6 ? ` 等 ${diffPreview.to_enable.length} 项` : ''}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-rose-600 font-medium mb-1">
+                    将停用 ({diffPreview.to_disable.length})
+                  </div>
+                  <div className="text-zinc-600 font-mono truncate">
+                    {diffPreview.to_disable.slice(0, 6).join('、') || '无'}
+                    {diffPreview.to_disable.length > 6 ? ` 等 ${diffPreview.to_disable.length} 项` : ''}
+                  </div>
+                </div>
+              </div>
+            )}
+          </section>
         )}
-      </SectionCard>
+      </div>
+
+      <ConfirmDialog
+        open={pendingDelete !== null}
+        title={`删除配置集「${pendingDelete?.name ?? ''}」`}
+        description="仅删除已保存的配置快照，不会删除任何安全库或游戏目录中的模组文件。"
+        confirmLabel="确认删除"
+        confirmTone="danger"
+        busy={busyAction !== null}
+        onCancel={() => setPendingDelete(null)}
+        onConfirm={() => {
+          if (!pendingDelete) return;
+          const target = pendingDelete;
+          setPendingDelete(null);
+          void onDeleteProfile(target);
+        }}
+      />
     </div>
   );
 }

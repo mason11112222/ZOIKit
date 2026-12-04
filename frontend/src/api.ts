@@ -1,18 +1,30 @@
 import type {
   BackupRecord,
+  BackupRestoreResult,
+  CurseForgeCategoriesResponse,
+  CurseForgeModDetail,
+  CurseForgeSearchResponse,
   CurseForgeSyncResult,
+  CurseForgeTestResult,
   DownloadBatchStatus,
   DownloadStatusResponse,
+  HealthResponse,
+  IngestLocalResult,
+  LaunchGameResult,
   ModProfileRecord,
+  ModStateBatchItem,
+  ModStateBatchResult,
   OrphanCleanupRequest,
   OrphanCleanupResult,
   ProfileApplyResult,
   ProfileCreateRequest,
+  ProfileDiffResult,
   RescueResult,
   RestoreResult,
   ScanSnapshot,
   SettingsPublic,
   SettingsUpdate,
+  TempCleanupResult,
   VaultItemRecord,
   WatcherHintRecord,
   WatcherHintRequest,
@@ -116,6 +128,10 @@ function jsonBody(body: unknown): RequestInit {
   return { headers: JSON_HEADERS, body: JSON.stringify(body) };
 }
 
+export function getHealth(): Promise<HealthResponse> {
+  return request<HealthResponse>('/api/health');
+}
+
 export function getScan(): Promise<ScanSnapshot> {
   return request<ScanSnapshot>('/api/scan');
 }
@@ -142,6 +158,64 @@ export function syncCurseForge(
   });
 }
 
+export function getCurseForgeCategories(forceRefresh?: boolean): Promise<CurseForgeCategoriesResponse> {
+  const qs = forceRefresh ? '?force_refresh=true' : '';
+  return request<CurseForgeCategoriesResponse>(`/api/curseforge/categories${qs}`);
+}
+
+export interface CurseForgeSearchParams {
+  search_filter?: string;
+  category_id?: number | null;
+  class_id?: number | null;
+  sort_field?: number;
+  sort_order?: 'asc' | 'desc';
+  index?: number;
+  page_size?: number;
+  force_refresh?: boolean;
+}
+
+export function searchCurseForgeMods(
+  params: CurseForgeSearchParams = {},
+): Promise<CurseForgeSearchResponse> {
+  const sp = new URLSearchParams();
+  if (params.search_filter?.trim()) sp.set('search_filter', params.search_filter.trim());
+  if (params.category_id !== undefined && params.category_id !== null) {
+    sp.set('category_id', String(params.category_id));
+  }
+  if (params.class_id !== undefined && params.class_id !== null) {
+    sp.set('class_id', String(params.class_id));
+  }
+  if (params.sort_field !== undefined) sp.set('sort_field', String(params.sort_field));
+  if (params.sort_order) sp.set('sort_order', params.sort_order);
+  if (params.index !== undefined) sp.set('index', String(params.index));
+  if (params.page_size !== undefined) sp.set('page_size', String(params.page_size));
+  if (params.force_refresh) sp.set('force_refresh', 'true');
+  const query = sp.toString();
+  return request<CurseForgeSearchResponse>(`/api/curseforge/search${query ? `?${query}` : ''}`);
+}
+
+export function getCurseForgeModDetail(
+  modId: number,
+  forceRefresh?: boolean,
+): Promise<CurseForgeModDetail> {
+  const qs = forceRefresh ? '?force_refresh=true' : '';
+  return request<CurseForgeModDetail>(`/api/curseforge/mods/${modId}${qs}`);
+}
+
+export function installCurseForgeMod(
+  modId: number,
+  fileId?: number | null,
+): Promise<DownloadBatchStatus> {
+  return request<DownloadBatchStatus>(`/api/curseforge/mods/${modId}/install`, {
+    method: 'POST',
+    ...jsonBody({ file_id: fileId ?? null }),
+  });
+}
+
+export function testCurseForgeConnection(): Promise<CurseForgeTestResult> {
+  return request<CurseForgeTestResult>('/api/curseforge/test-connection', { method: 'POST' });
+}
+
 export function uploadVaultFile(
   file: File,
   ugcId?: number | null,
@@ -154,6 +228,13 @@ export function uploadVaultFile(
     form.append('display_name', displayName);
   }
   return request<VaultItemRecord>('/api/vault/ingest-upload', { method: 'POST', body: form });
+}
+
+export function ingestLocalMods(projectNames: string[]): Promise<IngestLocalResult> {
+  return request<IngestLocalResult>('/api/vault/ingest-local', {
+    method: 'POST',
+    ...jsonBody({ project_names: projectNames }),
+  });
 }
 
 export function rescueManagedMods(): Promise<RescueResult> {
@@ -182,12 +263,19 @@ export function deleteVaultItem(
 
 export function patchModState(
   projectName: string,
-  body: { enabled?: boolean; load_order?: number },
+  body: { enabled?: boolean; load_order?: number; enable_on_lobby?: boolean },
 ): Promise<{ project_name: string; enabled: boolean; load_order: number }> {
   return request<{ project_name: string; enabled: boolean; load_order: number }>(
     `/api/mods/${encodeURIComponent(projectName)}/state`,
     { method: 'PATCH', ...jsonBody(body) },
   );
+}
+
+export function updateModStatesBatch(items: ModStateBatchItem[]): Promise<ModStateBatchResult> {
+  return request<ModStateBatchResult>('/api/mods/state/batch', {
+    method: 'PUT',
+    ...jsonBody({ items }),
+  });
 }
 
 export function listBackups(): Promise<BackupRecord[]> {
@@ -196,6 +284,17 @@ export function listBackups(): Promise<BackupRecord[]> {
 
 export function createModstateBackup(): Promise<BackupRecord> {
   return request<BackupRecord>('/api/backups/modstate', { method: 'POST' });
+}
+
+export function restoreModstateBackup(filename: string): Promise<BackupRestoreResult> {
+  return request<BackupRestoreResult>('/api/backups/modstate/restore', {
+    method: 'POST',
+    ...jsonBody({ filename }),
+  });
+}
+
+export function cleanupTempRemnants(): Promise<TempCleanupResult> {
+  return request<TempCleanupResult>('/api/maintenance/cleanup-temp', { method: 'POST' });
 }
 
 export function startDownloads(modIds?: number[], concurrency?: number): Promise<DownloadBatchStatus> {
@@ -251,6 +350,10 @@ export function applyProfile(profileId: string): Promise<ProfileApplyResult> {
   });
 }
 
+export function getProfileDiff(profileId: string): Promise<ProfileDiffResult> {
+  return request<ProfileDiffResult>(`/api/profiles/${encodeURIComponent(profileId)}/diff`);
+}
+
 export function deleteProfile(profileId: string): Promise<{ deleted: boolean }> {
   return request<{ deleted: boolean }>(`/api/profiles/${encodeURIComponent(profileId)}`, {
     method: 'DELETE',
@@ -261,5 +364,19 @@ export function cleanupOrphans(req?: OrphanCleanupRequest): Promise<OrphanCleanu
   return request<OrphanCleanupResult>('/api/vault/cleanup-orphans', {
     method: 'POST',
     ...jsonBody(req ?? {}),
+  });
+}
+
+export function launchGame(autoRestore?: boolean): Promise<LaunchGameResult> {
+  return request<LaunchGameResult>('/api/game/launch', {
+    method: 'POST',
+    ...jsonBody({ auto_restore: autoRestore ?? false }),
+  });
+}
+
+export function openLocalPath(path: string): Promise<{ opened: string }> {
+  return request<{ opened: string }>('/api/system/open-path', {
+    method: 'POST',
+    ...jsonBody({ path }),
   });
 }

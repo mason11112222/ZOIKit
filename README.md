@@ -1,18 +1,24 @@
-# inZOI Mod Manager (Plan A+)
+# ZOIKit
 
-本地 Web 控制台 + Chrome/Edge 轻量浏览器扩展构成的 inZOI 独立 Mod 管理器。
+inZOI 模组与预设管理器：防清空安全库、三源依赖扫描、全量模组启停工作台、CurseForge 原生在线商店与 Electron 桌面演进工具。
 
 ## 核心能力
-- **防清空 Vault 仓库**：将 Mod 原件保存在独立仓库，以游戏原生支持的非托管模式部署到 `Documents\inZOI\Mods\`，避免被游戏内 CurseForge 管理器（`Mods\88849`）反复清空。
-- **三源依赖全景扫描**：自动解析存档 `ModInfo.json`、Canvas 预设（含 `_DeferredMod`）的 `meta.json` 与本地缩略图，以及贴图/3D 打印依赖，精准定位所有缺失资产。
-- **CurseForge 缺失补齐**：批量解析纯数字 `ugc_id` 为名称/封面/链接/子依赖，支持下载目录自动监听解压归位。
-- **Canvas / CurseForge 浏览器联动**：复用浏览器原生 Steam 与 Google 登录态，浏览 Canvas 时实时显示前置 Mod 缺失状态并一键推送到管家。
+- **防清空安全库与修复中心**：将 Mod 原件保存在独立本地安全库，以防清空部署模式落盘至 `Documents\inZOI\Mods\`，彻底免疫游戏官方模组目录反复清空；支持一键修复、官方目录抢救备份、`modstate.json` 30 份滚动快照回滚、临时残骸清理与零引用孤儿清理。
+- **全量本地模组工作台**：统一管理已备份安全库、未备份独立目录、游戏官方模组目录与传统 `.pak`（真正移出/恢复 `~mods` 物理文件），支持多选批量启停、拖拽调整加载顺序、依赖联动校验以及游戏运行中写盘二次确认与启动前安全预检。
+- **三源依赖全景扫描**：自动解析存档 `ModInfo.json`、Canvas 预设（含 `_DeferredMod` 与 `MySites`）的 `meta.json` 与本地缩略图，以及贴图/3D 打印依赖，精准定位所有缺失资产。
+- **CurseForge 原生商店与自动补齐**：内置 CurseForge 官方 API 代理与 TTL 缓存，支持按官网分类浏览、搜索、查看版本历史并一键下载入库；禁直链项自动联动 `Downloads` 目录监听归位。
+- **多套 Mod 配置集（Profile）**：一键创建（当前状态 / 仅主存档 / 纯净排查）、差异预览、覆盖捕获与原子切换（同步 `.pak` 部署）。
 
-## 目录规划
+## 快速启动
+- **一键运行（Web 模式）**：双击 `start.bat`，启动本地服务 `http://127.0.0.1:18849` 并自动打开管理界面。
+- **后端测试**：`.venv\Scripts\python.exe -m pytest backend\tests`
+- **前端构建**（`frontend/` 目录下）：`pnpm run build`
+
+## 目录结构
 - `backend/` — FastAPI 本地后端服务（`http://127.0.0.1:18849`）
-- `frontend/` — React + Vite + Tailwind Web 控制台
-- `extension/` — Chrome / Edge Manifest V3 扩展
-- `vault/` — 本地防清空 Mod 仓库（不纳入 Git）
-- `data/` — 本地缓存与配置备份（不纳入 Git）
+- `frontend/` — React 19 + Vite 6 + Tailwind CSS 4 + TypeScript 管理面板（`zoikit-frontend`）
+- `electron/` — Electron 桌面端壳与内置 Canvas 社区标签页（Phase 4 规划）
+- `vault/` — 本地防清空安全库（不纳入 Git）
+- `data/` — SQLite 数据库、配置与 `modstate.json` 滚动快照（不纳入 Git）
 
-详细架构与本地文件格式契约见 [SPEC.md](./SPEC.md)。
+详细架构、界面规格、API 契约与开发进度见 [AGENTS.md](./AGENTS.md)。
