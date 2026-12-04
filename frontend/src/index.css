@@ -1,0 +1,15 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: dark;
+}
+
+body {
+  font-family: "Inter", "Segoe UI", "Microsoft YaHei UI", system-ui, -apple-system, sans-serif;
+  background-color: #111215;
+  color: #eceef2;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}

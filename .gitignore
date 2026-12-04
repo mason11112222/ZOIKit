@@ -1,0 +1,23 @@
+# Local data & vault
+vault/
+data/
+*.db
+*.sqlite
+*.sqlite3
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.env
+
+# Node / Frontend
+node_modules/
+frontend/dist/
+extension/dist/
+
+# Logs & OS
+*.log
+.DS_Store
+Thumbs.db
