@@ -144,7 +144,7 @@ def _placeholder_meta(
     if hit is None:
         return CurseForgeMeta(
             ugc_id=ugc_id,
-            name=f"CurseForge Project {ugc_id}",
+            name=f"CurseForge Mod #{ugc_id}",
             website_url=fallback_url(ugc_id),
             source=SOURCE_FALLBACK,
             fetched_at=fetched_at,
