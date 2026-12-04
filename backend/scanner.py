@@ -33,6 +33,7 @@ from backend.models import (
 )
 
 MODSAVE_DIR = "ModSave"
+SAVEGAMES_DIR = "SaveGames"
 MODINFO_FILENAME = "modinfo.json"
 MODINFO_MAX_DEPTH = 3
 CANVAS_DIR = "Canvas"
@@ -116,6 +117,9 @@ class SaveModInfo:
 class SaveSource:
     save_id: str
     mods: tuple[SaveModInfo, ...]
+    save_group_id: str = ""
+    last_modified: str = ""
+    has_modinfo: bool = True
 
 
 @dataclass(frozen=True)
@@ -527,14 +531,90 @@ def choose_main_save_id(save_ids: list[str], configured: str) -> str | None:
     return sorted(save_ids, reverse=True)[0]
 
 
+def derive_save_group_id(save_id: str) -> str:
+    group_id = re.sub(r"_AutoSave_\d+$", "", save_id, flags=re.IGNORECASE)
+    return group_id or save_id
+
+
+def _iso_mtime(path: Path) -> str:
+    try:
+        mtime = path.stat().st_mtime
+    except OSError:
+        return ""
+    try:
+        return datetime.fromtimestamp(mtime, tz=UTC).isoformat(timespec="seconds")
+    except (OSError, OverflowError, ValueError):
+        return ""
+
+
+def _max_timestamp(current: str, candidate: str) -> str:
+    if not candidate:
+        return current
+    if not current:
+        return candidate
+    return max(current, candidate)
+
+
 def scan_saves(inzoi_docs: Path, configured_main: str) -> tuple[list[SaveSource], str | None]:
     grouped: dict[str, list[SaveModInfo]] = {}
-    for modinfo in discover_modinfo_files(inzoi_docs / MODSAVE_DIR):
-        bucket = grouped.setdefault(modinfo.parent.name, [])
+    group_map: dict[str, str] = {}
+    has_modinfo_map: dict[str, bool] = {}
+    mtime_map: dict[str, str] = {}
+
+    modsave_root = inzoi_docs / MODSAVE_DIR
+    for modinfo in discover_modinfo_files(modsave_root):
+        slot_id = modinfo.parent.name
+        parent = modinfo.parent.parent
+        group_id = parent.name if parent != modsave_root else derive_save_group_id(slot_id)
+        bucket = grouped.setdefault(slot_id, [])
         for mod in parse_save_mods(read_json_file(modinfo)):
             _add_unique(bucket, mod)
+        group_map[slot_id] = group_id
+        has_modinfo_map[slot_id] = True
+        mtime_map[slot_id] = _max_timestamp(mtime_map.get(slot_id, ""), _iso_mtime(modinfo))
+
+    savegames_root = inzoi_docs / SAVEGAMES_DIR
+    if dir_exists(savegames_root):
+        for group_dir in list_subdirectories(savegames_root):
+            group_id = group_dir.name
+            discovered: dict[str, str] = {}
+            try:
+                entries = sorted(group_dir.iterdir(), key=lambda item: item.name.lower())
+            except OSError:
+                entries = []
+            for entry in entries:
+                try:
+                    if entry.is_file() and entry.suffix.lower() == ".usvx":
+                        discovered[entry.stem] = _iso_mtime(entry)
+                    elif entry.is_dir() and entry.name.lower().startswith(group_id.lower()):
+                        discovered[entry.name] = _iso_mtime(entry)
+                except OSError:
+                    continue
+            if not discovered:
+                # 全新的或结构异常的存档组：仍以分组名注册一个可直接选择的档位。
+                # 但若该分组在 ModSave/ 下已有档位（例如 SaveGames 中尚未真正保存），
+                # 则只以分组身份存在，不额外凭空造出一个复制档位。
+                if any(group_map.get(existing) == group_id for existing in grouped):
+                    continue
+                discovered[group_id] = _iso_mtime(group_dir)
+            for slot_id, timestamp in discovered.items():
+                grouped.setdefault(slot_id, [])
+                group_map[slot_id] = group_id
+                if slot_id not in has_modinfo_map:
+                    has_modinfo_map[slot_id] = False
+                mtime_map[slot_id] = _max_timestamp(mtime_map.get(slot_id, ""), timestamp)
+
     main_save_id = choose_main_save_id(sorted(grouped), configured_main)
-    saves = [SaveSource(save_id=save_id, mods=tuple(mods)) for save_id, mods in sorted(grouped.items())]
+    saves = [
+        SaveSource(
+            save_id=save_id,
+            mods=tuple(mods),
+            save_group_id=group_map.get(save_id, derive_save_group_id(save_id)),
+            last_modified=mtime_map.get(save_id, ""),
+            has_modinfo=has_modinfo_map.get(save_id, True),
+        )
+        for save_id, mods in sorted(grouped.items())
+    ]
     return saves, main_save_id
 
 
@@ -1186,6 +1266,9 @@ def build_save_records(
         records.append(
             SaveRecord(
                 save_id=save.save_id,
+                save_group_id=save.save_group_id,
+                last_modified=save.last_modified,
+                has_modinfo=save.has_modinfo,
                 is_autosave=is_autosave_id(save.save_id),
                 is_main=save.save_id == main_save_id,
                 mod_count=len(entries),

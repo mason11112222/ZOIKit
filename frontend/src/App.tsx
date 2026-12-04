@@ -8,6 +8,7 @@ import { TopBar } from './components/TopBar';
 import { BackupRepairPage } from './pages/BackupRepairPage';
 import { CanvasCommunityPage } from './pages/CanvasCommunityPage';
 import { CanvasPresetsPage } from './pages/CanvasPresetsPage';
+import { ConnectStorePage } from './pages/ConnectStorePage';
 import { CurseForgeStorePage } from './pages/CurseForgeStorePage';
 import { LocalModsPage } from './pages/LocalModsPage';
 import { MissingCenterPage } from './pages/MissingCenterPage';
@@ -249,14 +250,14 @@ export function App() {
   const handleFixAllIssues = async () => {
     await runGuardedWrite(
       'fix-all',
-      '一键修复与抢救备份',
+      '一键修复与迁移备份',
       '将向游戏模组目录写入修复部署文件并备份游戏官方模组目录内容',
       async () => {
         const msgs: string[] = [];
         if ((snapshot?.health.managed_at_risk_count ?? 0) > 0) {
           const rescue = await api.rescueManagedMods();
           if (rescue.rescued_count > 0) {
-            msgs.push(`抢救备份 ${rescue.rescued_count} 项`);
+            msgs.push(`迁移备份 ${rescue.rescued_count} 项`);
           }
         }
         if ((snapshot?.health.vault_drift_count ?? 0) > 0) {
@@ -290,13 +291,13 @@ export function App() {
   const handleRescueOfficialDir = async () => {
     await runGuardedWrite(
       'rescue',
-      '抢救备份游戏官方模组目录',
+      '迁移备份游戏官方模组目录',
       '将把游戏官方模组目录内的模组备份到安全库并建立防清空部署',
       async () => {
         const res = await api.rescueManagedMods();
         await refreshAll(true);
         notify(
-          `抢救备份完成：新增备份 ${res.rescued_count} 项（跳过 ${res.skipped_count} 项）`,
+          `迁移备份完成：新增备份 ${res.rescued_count} 项（跳过 ${res.skipped_count} 项）`,
           'success',
         );
       },
@@ -450,12 +451,12 @@ export function App() {
   const handleCleanupOrphans = async (itemIds: string[]) => {
     await runGuardedWrite(
       'cleanup-orphans',
-      '清理零引用孤儿模组',
+      '清理零引用模组',
       '将移除选中的零引用安全库模组及部署文件',
       async () => {
         const res = await api.cleanupOrphans({ item_ids: itemIds, undeploy: true, dry_run: false });
         await refreshAll(true);
-        notify(`已清理 ${res.removed_count} 个零引用孤儿模组`, 'success');
+        notify(`已清理 ${res.removed_count} 个零引用模组`, 'success');
       },
     );
   };
@@ -650,15 +651,21 @@ export function App() {
     );
   };
 
-  const handleSaveSettings = async (patch: SettingsUpdate) => {
+  /**
+   * 保存设置并触发全量刷新；成功返回 true。
+   * 显式返回布尔值，便于调用方（如存档页「设为主存档」）区分成功与失败。
+   */
+  const handleSaveSettings = async (patch: SettingsUpdate): Promise<boolean> => {
     setBusyAction('save-settings');
     try {
       const updated = await api.updateSettings(patch);
       setSettings(updated);
       await refreshAll(true);
       notify('设置已保存并生效', 'success');
+      return true;
     } catch (err) {
       notify(err instanceof Error ? err.message : '保存设置失败', 'error');
+      return false;
     } finally {
       setBusyAction(null);
     }
@@ -791,6 +798,8 @@ export function App() {
                 />
               )}
 
+              {activeTab === 'connect' && <ConnectStorePage onNavigate={setActiveTab} />}
+
               {activeTab === 'local-mods' && (
                 <LocalModsPage
                   snapshot={snapshot}
@@ -822,6 +831,12 @@ export function App() {
                   busyAction={busyAction}
                   onBatchUpdateStates={handleBatchUpdateStates}
                   onSaveAsProfile={handleSaveAsProfileFromSave}
+                  onSetMainSave={async (saveId: string) => {
+                    const ok = await handleSaveSettings({ main_save_id: saveId });
+                    if (!ok) {
+                      throw new Error(`未能将「${saveId}」设为主存档`);
+                    }
+                  }}
                   onRescueOfficialDir={handleRescueOfficialDir}
                   onRestoreVault={handleRestoreVault}
                   onNavigate={setActiveTab}
@@ -880,7 +895,9 @@ export function App() {
                   paths={snapshot.paths}
                   saves={snapshot.saves}
                   busyAction={busyAction}
-                  onSaveSettings={handleSaveSettings}
+                  onSaveSettings={async (patch) => {
+                    await handleSaveSettings(patch);
+                  }}
                   onNotify={notify}
                 />
               )}

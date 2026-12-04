@@ -132,7 +132,7 @@ export function ProfilesPage({
               onKeyDown={(e) => {
                 if (e.key === 'Enter') void handleCreate();
               }}
-              placeholder="输入新配置集名称，例如：冬季建筑拍照方案..."
+              placeholder="输入新配置集名称，如：日常主存档"
               className="flex-1 min-w-[220px] h-8 px-3 rounded-xl bg-white border border-zinc-200/90 text-[13px] text-zinc-900 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-900 transition-colors"
             />
             <input
@@ -178,7 +178,7 @@ export function ProfilesPage({
                       {profile.name}
                     </span>
                     {profile.is_active && (
-                      <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 text-[11px] font-medium">
+                      <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 text-[11px] font-medium whitespace-nowrap">
                         <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
                         <span>当前生效</span>
                       </span>
@@ -196,7 +196,7 @@ export function ProfilesPage({
 
                 <div className="flex items-center gap-2 shrink-0 flex-wrap">
                   {profile.is_active ? (
-                    <span className="h-8 px-3.5 rounded-full bg-zinc-100 text-zinc-600 text-[12px] font-medium inline-flex items-center">
+                    <span className="h-8 px-3.5 rounded-full bg-zinc-100 text-zinc-600 text-[12px] font-medium inline-flex items-center whitespace-nowrap">
                       已应用
                     </span>
                   ) : (
@@ -204,7 +204,7 @@ export function ProfilesPage({
                       type="button"
                       disabled={busyAction !== null}
                       onClick={() => void onApplyProfile(profile)}
-                      className="h-8 px-4 rounded-full bg-zinc-900 hover:bg-zinc-800 text-white text-[12px] font-medium transition-colors disabled:opacity-50"
+                      className="h-8 px-4 rounded-full bg-zinc-900 hover:bg-zinc-800 text-white text-[12px] font-medium transition-colors whitespace-nowrap disabled:opacity-50"
                     >
                       设为生效
                     </button>
@@ -213,7 +213,7 @@ export function ProfilesPage({
                     type="button"
                     disabled={busyAction !== null}
                     onClick={() => void onCaptureProfile(profile)}
-                    className="h-8 px-3.5 rounded-full bg-white border border-zinc-200/90 text-zinc-700 hover:bg-zinc-100 hover:text-zinc-900 text-[12px] font-medium transition-colors disabled:opacity-50"
+                    className="h-8 px-3.5 rounded-full bg-white border border-zinc-200/90 text-zinc-700 hover:bg-zinc-100 hover:text-zinc-900 text-[12px] font-medium transition-colors whitespace-nowrap disabled:opacity-50"
                   >
                     覆盖捕获当前状态
                   </button>
@@ -221,7 +221,7 @@ export function ProfilesPage({
                     type="button"
                     disabled={busyAction !== null}
                     onClick={() => void handleDiff(profile)}
-                    className="h-8 px-3.5 rounded-full bg-zinc-100 text-zinc-800 hover:bg-zinc-200/70 text-[12px] font-medium transition-colors disabled:opacity-50"
+                    className="h-8 px-3.5 rounded-full bg-zinc-100 text-zinc-800 hover:bg-zinc-200/70 text-[12px] font-medium transition-colors whitespace-nowrap disabled:opacity-50"
                   >
                     预览差异
                   </button>

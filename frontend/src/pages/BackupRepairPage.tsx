@@ -69,6 +69,7 @@ export function BackupRepairPage({
   );
   const [confirmRollback, setConfirmRollback] = useState<BackupRecord | null>(null);
   const [confirmCleanOrphans, setConfirmCleanOrphans] = useState(false);
+  const [showGhosts, setShowGhosts] = useState(false);
 
   const effectiveSelectedIds = useMemo(() => {
     const validIds = new Set(orphanItems.map((i) => i.item_id));
@@ -93,10 +94,10 @@ export function BackupRepairPage({
   return (
     <div className="px-8 py-6">
       <div className="max-w-[1160px] mx-auto">
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {/* 卡片 1：安全库部署修复 */}
           <section className="bg-white rounded-xl border border-zinc-200/90 flex flex-col justify-between">
-            <div className="p-5 flex flex-col gap-3.5">
+            <div className="flex flex-col gap-3 p-5 pb-4">
               <div className="flex flex-col gap-1">
                 <h2 className="text-[16px] font-semibold text-zinc-900">安全库部署修复</h2>
                 <p className="text-[12px] text-zinc-500 tabular-nums">
@@ -104,7 +105,7 @@ export function BackupRepairPage({
                   {deployModeLabel}
                 </p>
               </div>
-              <div className="flex items-center gap-2.5 flex-wrap">
+              <div className="flex items-center gap-2 flex-wrap">
                 <button
                   type="button"
                   disabled={busyAction !== null || health.vault_drift_count === 0}
@@ -156,19 +157,19 @@ export function BackupRepairPage({
             </div>
           </section>
 
-          {/* 卡片 2：游戏官方模组目录抢救与异常清理 */}
+          {/* 卡片 2：游戏官方模组目录迁移与异常清理 */}
           <section className="bg-white rounded-xl border border-zinc-200/90 flex flex-col justify-between">
-            <div className="p-5 flex flex-col gap-3.5">
+            <div className="flex flex-col gap-3 p-5 pb-4">
               <div className="flex flex-col gap-1">
                 <h2 className="text-[16px] font-semibold text-zinc-900">
-                  游戏官方模组目录抢救与异常清理
+                  游戏官方模组目录迁移与异常清理
                 </h2>
                 <p className="text-[12px] text-zinc-500 tabular-nums">
-                  {health.managed_at_risk_count} 项官方目录未备份 · {health.temp_remnants.length} 个临时残骸 ·{' '}
-                  {health.ghost_library_entries.length} 条幽灵索引告警
+                  {health.managed_at_risk_count} 项官方目录未迁移备份 · {health.temp_remnants.length}{' '}
+                  个临时残骸 · {health.ghost_library_entries.length} 条失效索引记录
                 </p>
               </div>
-              <div className="flex items-center gap-2.5 flex-wrap">
+              <div className="flex items-center gap-2 flex-wrap">
                 <button
                   type="button"
                   disabled={busyAction !== null || health.managed_at_risk_count === 0}
@@ -176,8 +177,8 @@ export function BackupRepairPage({
                   className="h-8 px-4 rounded-full bg-zinc-900 hover:bg-zinc-800 text-white text-[12px] font-medium transition-colors tabular-nums disabled:opacity-50"
                 >
                   {busyAction === 'rescue'
-                    ? '抢救备份中...'
-                    : `一键抢救备份 (${health.managed_at_risk_count})`}
+                    ? '迁移备份中...'
+                    : `一键迁移备份 (${health.managed_at_risk_count})`}
                 </button>
                 <button
                   type="button"
@@ -190,52 +191,99 @@ export function BackupRepairPage({
               </div>
             </div>
 
-            <div className="border-t border-zinc-100 divide-y divide-zinc-100">
-              {officialAtRiskMods.length === 0 && health.temp_remnants.length === 0 ? (
-                <div className="px-5 py-6 text-[12px] text-zinc-400 flex items-center justify-between">
-                  <span>游戏官方模组目录无未备份项或临时残骸。</span>
-                  {health.ghost_library_entries.length > 0 && (
-                    <span className="px-2 py-0.5 rounded bg-zinc-100 text-zinc-600 text-[11px] tabular-nums">
-                      {health.ghost_library_entries.length} 条幽灵记录
+            <div className="border-t border-zinc-100 flex-1 flex flex-col">
+              <div className="divide-y divide-zinc-100">
+                {officialAtRiskMods.length === 0 && health.temp_remnants.length === 0 ? (
+                  <div className="px-5 py-6 text-[12px] text-zinc-400 flex items-center justify-between">
+                    <span>游戏官方模组目录无未迁移备份项或临时残骸。</span>
+                    {health.ghost_library_entries.length > 0 && (
+                      <span className="px-2 py-0.5 rounded bg-zinc-100 text-zinc-600 text-[11px] tabular-nums">
+                        {health.ghost_library_entries.length} 条失效索引记录
+                      </span>
+                    )}
+                  </div>
+                ) : (
+                  <>
+                    {officialAtRiskMods.slice(0, 4).map((mod) => (
+                      <div
+                        key={mod.key}
+                        className="px-5 py-2.5 flex items-center justify-between gap-3 hover:bg-[#FAFAFA] transition-colors"
+                      >
+                        <span className="text-[13px] text-zinc-900 truncate">
+                          {mod.ugc_id ? `${mod.ugc_id} · ` : ''}
+                          {mod.name}
+                        </span>
+                        <span className="px-2 py-0.5 rounded bg-rose-50 text-rose-600 text-[11px] font-medium shrink-0">
+                          易被游戏清空
+                        </span>
+                      </div>
+                    ))}
+                    {health.temp_remnants.slice(0, 3).map((remnant) => (
+                      <div
+                        key={remnant}
+                        className="px-5 py-2.5 flex items-center justify-between gap-3 hover:bg-[#FAFAFA] transition-colors"
+                      >
+                        <span className="text-[13px] text-zinc-900 truncate font-mono">{remnant}</span>
+                        <span className="px-2 py-0.5 rounded bg-amber-50 border border-amber-200/80 text-amber-700 text-[11px] font-medium shrink-0">
+                          残留临时目录
+                        </span>
+                      </div>
+                    ))}
+                  </>
+                )}
+              </div>
+
+              {health.ghost_library_entries.length > 0 && (
+                <div className="mt-auto border-t border-zinc-100">
+                  <div className="px-5 py-2.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
+                    <span className="text-[12px] text-zinc-500 tabular-nums min-w-0 flex-1">
+                      <strong className="font-medium text-zinc-700 tabular-nums">
+                        {health.ghost_library_entries.length} 条
+                      </strong>{' '}
+                      游戏官方失效索引记录（仅提示：游戏内置管理器历史残留，不影响安全库运行）
                     </span>
+                    <button
+                      type="button"
+                      onClick={() => setShowGhosts((v) => !v)}
+                      className="h-6 px-2.5 rounded-full bg-white border border-zinc-200/90 text-zinc-700 hover:bg-zinc-100 text-[11px] font-medium transition-colors shrink-0"
+                    >
+                      {showGhosts ? '收起明细' : '展开明细'}
+                    </button>
+                  </div>
+                  {showGhosts && (
+                    <div className="max-h-40 overflow-y-auto divide-y divide-zinc-100 border-t border-zinc-100">
+                      {health.ghost_library_entries.map((entry, index) => (
+                        <div
+                          key={`${entry.mod_id ?? 'ghost'}-${index}`}
+                          className="px-5 py-2 flex items-center justify-between gap-3"
+                        >
+                          <span className="text-[12px] text-zinc-900 truncate">
+                            {entry.name || `Mod #${entry.mod_id}`}
+                          </span>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <span className="px-2 py-0.5 rounded bg-zinc-100 text-zinc-600 text-[11px] font-medium">
+                              {entry.status}
+                            </span>
+                            <span
+                              className="text-[11px] text-zinc-400 font-mono truncate max-w-[160px]"
+                              title={entry.folder}
+                            >
+                              {entry.folder}
+                            </span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
                   )}
                 </div>
-              ) : (
-                <>
-                  {officialAtRiskMods.slice(0, 4).map((mod) => (
-                    <div
-                      key={mod.key}
-                      className="px-5 py-2.5 flex items-center justify-between gap-3 hover:bg-[#FAFAFA] transition-colors"
-                    >
-                      <span className="text-[13px] text-zinc-900 truncate">
-                        {mod.ugc_id ? `${mod.ugc_id} · ` : ''}
-                        {mod.name}
-                      </span>
-                      <span className="px-2 py-0.5 rounded bg-rose-50 text-rose-600 text-[11px] font-medium shrink-0">
-                        易被游戏清空
-                      </span>
-                    </div>
-                  ))}
-                  {health.temp_remnants.slice(0, 3).map((remnant) => (
-                    <div
-                      key={remnant}
-                      className="px-5 py-2.5 flex items-center justify-between gap-3 hover:bg-[#FAFAFA] transition-colors"
-                    >
-                      <span className="text-[13px] text-zinc-900 truncate font-mono">{remnant}</span>
-                      <span className="px-2 py-0.5 rounded bg-amber-50 border border-amber-200/80 text-amber-700 text-[11px] font-medium shrink-0">
-                        残留临时目录
-                      </span>
-                    </div>
-                  ))}
-                </>
               )}
             </div>
           </section>
 
           {/* 卡片 3：modstate.json 滚动快照历史 */}
           <section className="bg-white rounded-xl border border-zinc-200/90 flex flex-col justify-between">
-            <div className="p-5 pb-3.5 flex items-start justify-between gap-3">
-              <div className="flex flex-col gap-1">
+            <div className="flex flex-col gap-3 p-5 pb-4">
+              <div className="flex flex-col gap-1 min-w-0">
                 <h2 className="text-[16px] font-semibold text-zinc-900">
                   modstate.json 滚动快照历史
                 </h2>
@@ -243,14 +291,16 @@ export function BackupRepairPage({
                   自动保留最近 30 份原子快照 · 当前已存 {backups.length} 份
                 </p>
               </div>
-              <button
-                type="button"
-                disabled={busyAction !== null}
-                onClick={() => void onCreateBackup()}
-                className="h-8 px-3.5 rounded-full bg-white border border-zinc-200/90 text-zinc-800 hover:bg-zinc-100 text-[12px] font-medium transition-colors shrink-0 disabled:opacity-50"
-              >
-                {busyAction === 'backup' ? '备份中...' : '立即备份'}
-              </button>
+              <div className="flex items-center gap-2 flex-wrap">
+                <button
+                  type="button"
+                  disabled={busyAction !== null}
+                  onClick={() => void onCreateBackup()}
+                  className="h-8 px-3.5 rounded-full bg-white border border-zinc-200/90 text-zinc-800 hover:bg-zinc-100 text-[12px] font-medium transition-colors shrink-0 disabled:opacity-50"
+                >
+                  {busyAction === 'backup' ? '备份中...' : '立即备份'}
+                </button>
+              </div>
             </div>
 
             <div className="border-t border-zinc-100 divide-y divide-zinc-100">
@@ -296,11 +346,11 @@ export function BackupRepairPage({
             </div>
           </section>
 
-          {/* 卡片 4：零引用孤儿模组清理 */}
+          {/* 卡片 4：零引用模组清理 */}
           <section className="bg-white rounded-xl border border-zinc-200/90 flex flex-col justify-between">
-            <div className="p-5 pb-3.5 flex items-start justify-between gap-3">
+            <div className="flex flex-col gap-3 p-5 pb-4">
               <div className="flex flex-col gap-1">
-                <h2 className="text-[16px] font-semibold text-zinc-900">零引用孤儿模组清理</h2>
+                <h2 className="text-[16px] font-semibold text-zinc-900">零引用模组清理</h2>
                 <p className="text-[12px] text-zinc-500 tabular-nums">
                   检测到 {orphanItems.length} 个零引用模组 · 可释放 {formatBytes(orphanTotalBytes)}
                 </p>
@@ -308,20 +358,25 @@ export function BackupRepairPage({
                   仅列出未被任何存档或 Canvas 预设引用的安全库模组，清理前需二次确认
                 </p>
               </div>
-              <button
-                type="button"
-                disabled={busyAction !== null || effectiveSelectedIds.length === 0}
-                onClick={() => setConfirmCleanOrphans(true)}
-                className="h-8 px-3.5 rounded-full bg-white border border-rose-500 text-rose-600 hover:bg-rose-50 text-[12px] font-medium transition-colors shrink-0 tabular-nums disabled:opacity-40 disabled:cursor-not-allowed"
-              >
-                清理选中 ({effectiveSelectedIds.length})
-              </button>
+              <div className="flex items-center gap-2 flex-wrap">
+                <button
+                  type="button"
+                  disabled={busyAction !== null || effectiveSelectedIds.length === 0}
+                  onClick={() => setConfirmCleanOrphans(true)}
+                  className="h-8 px-3.5 rounded-full bg-white border border-rose-500 text-rose-600 hover:bg-rose-50 text-[12px] font-medium transition-colors shrink-0 tabular-nums disabled:opacity-40 disabled:cursor-not-allowed"
+                >
+                  清理选中 ({effectiveSelectedIds.length})
+                </button>
+              </div>
             </div>
 
             <div className="border-t border-zinc-100 divide-y divide-zinc-100">
               {orphanItems.length === 0 ? (
-                <div className="px-5 py-6 text-[12px] text-zinc-400">
-                  当前没有零引用的孤儿模组。
+                <div className="px-5 py-6 text-[12px] text-zinc-400 flex items-center justify-between gap-3">
+                  <span>当前没有零引用模组。</span>
+                  <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 text-[11px] font-medium shrink-0">
+                    状态正常
+                  </span>
                 </div>
               ) : (
                 orphanItems.slice(0, 8).map((item) => (
@@ -373,10 +428,10 @@ export function BackupRepairPage({
         }}
       />
 
-      {/* 孤儿清理确认弹窗 */}
+      {/* 零引用模组清理确认弹窗 */}
       <ConfirmDialog
         open={confirmCleanOrphans}
-        title={`清理 ${effectiveSelectedIds.length} 个零引用孤儿模组`}
+        title={`清理 ${effectiveSelectedIds.length} 个零引用模组`}
         description="这些模组未被任何本地存档或 Canvas 预设引用。确认后将从安全库及游戏目录中移除。"
         confirmLabel="确认清理"
         confirmTone="danger"

@@ -140,6 +140,9 @@ class SaveModEntry(BaseModel):
 
 class SaveRecord(BaseModel):
     save_id: str
+    save_group_id: str = ""
+    last_modified: str = ""
+    has_modinfo: bool = True
     is_autosave: bool = False
     is_main: bool = False
     mod_count: int = 0

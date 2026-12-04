@@ -12,6 +12,7 @@ import {
   SearchCheck,
   Settings,
   ShieldCheck,
+  Shirt,
   Store,
 } from 'lucide-react';
 import { useState } from 'react';
@@ -75,12 +76,38 @@ export function Sidebar({
     >
       <div className={`flex flex-col flex-1 overflow-y-auto pt-3.5 pb-3 ${collapsed ? 'px-2.5' : 'px-3.5'}`}>
         {/* 顶部品牌区 */}
-        <div
-          className={`flex items-center h-[36px] mb-5 ${
-            collapsed ? 'justify-center' : 'justify-between px-1'
-          }`}
-        >
-          {!collapsed && (
+        {collapsed ? (
+          <div className="flex flex-col items-center gap-2 mb-4">
+            <button
+              type="button"
+              onClick={() => onSelectTab('overview')}
+              title="ZOIKit"
+              className="rounded-lg shrink-0 transition-opacity hover:opacity-85"
+            >
+              {!logoError ? (
+                <img
+                  src="/logo.png"
+                  alt="ZOIKit"
+                  onError={() => setLogoError(true)}
+                  className="w-8 h-8 rounded-lg object-cover shrink-0 bg-zinc-900"
+                />
+              ) : (
+                <div className="w-8 h-8 rounded-lg bg-zinc-900 text-white flex items-center justify-center shrink-0">
+                  <span className="text-[15px] font-bold tracking-tight">Z</span>
+                </div>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={onToggleCollapse}
+              title="展开侧边栏"
+              className="w-7 h-7 rounded-full flex items-center justify-center text-zinc-400 hover:bg-zinc-200/60 hover:text-zinc-700 transition-colors shrink-0"
+            >
+              <PanelLeftOpen className="w-4 h-4" />
+            </button>
+          </div>
+        ) : (
+          <div className="flex items-center justify-between px-1 h-[36px] mb-5">
             <button
               type="button"
               onClick={() => onSelectTab('overview')}
@@ -102,16 +129,16 @@ export function Sidebar({
                 ZOIKit
               </span>
             </button>
-          )}
-          <button
-            type="button"
-            onClick={onToggleCollapse}
-            title={collapsed ? '展开侧边栏' : '折叠侧边栏'}
-            className="w-7 h-7 rounded-full flex items-center justify-center text-zinc-400 hover:bg-zinc-200/60 hover:text-zinc-700 transition-colors shrink-0"
-          >
-            {collapsed ? <PanelLeftOpen className="w-4 h-4" /> : <PanelLeftClose className="w-4 h-4" />}
-          </button>
-        </div>
+            <button
+              type="button"
+              onClick={onToggleCollapse}
+              title="折叠侧边栏"
+              className="w-7 h-7 rounded-full flex items-center justify-center text-zinc-400 hover:bg-zinc-200/60 hover:text-zinc-700 transition-colors shrink-0"
+            >
+              <PanelLeftClose className="w-4 h-4" />
+            </button>
+          </div>
+        )}
 
         {/* 导航列表 */}
         <nav className="flex flex-col gap-5">
@@ -161,6 +188,22 @@ export function Sidebar({
                 <Store className={iconClass('curseforge')} />
                 {!collapsed && <span className="text-[13px] truncate">CurseForge 商店</span>}
               </div>
+            </button>
+            <button
+              type="button"
+              onClick={() => onSelectTab('connect')}
+              title={collapsed ? 'Connect 服装' : undefined}
+              className={navBtnClass('connect')}
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Shirt className={iconClass('connect')} />
+                {!collapsed && <span className="text-[13px] truncate">Connect 服装</span>}
+              </div>
+              {!collapsed && (
+                <span className="px-1.5 py-0.5 rounded bg-zinc-200/70 text-zinc-500 text-[10px] font-medium shrink-0">
+                  预留
+                </span>
+              )}
             </button>
           </div>
 

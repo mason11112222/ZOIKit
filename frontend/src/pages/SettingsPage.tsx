@@ -214,6 +214,7 @@ export function SettingsPage({
               <input
                 type="text"
                 value={form.inzoi_docs}
+                title={form.inzoi_docs}
                 onChange={(e) => setForm({ ...form, inzoi_docs: e.target.value })}
                 className="w-full h-[34px] px-3 rounded-xl bg-white border border-zinc-200/90 text-[13px] text-zinc-900 font-mono focus:outline-none focus:border-zinc-900 transition-colors"
               />
@@ -243,16 +244,17 @@ export function SettingsPage({
               <input
                 type="text"
                 value={form.cfcore_dir}
+                title={form.cfcore_dir}
                 onChange={(e) => setForm({ ...form, cfcore_dir: e.target.value })}
                 className="w-full h-[34px] px-3 rounded-xl bg-white border border-zinc-200/90 text-[13px] text-zinc-900 font-mono focus:outline-none focus:border-zinc-900 transition-colors"
               />
             </div>
 
-            {/* 传统 ~mods 目录 */}
+            {/* 游戏 ~mods 目录 */}
             <div className="flex flex-col gap-1.5">
               <div className="flex items-center justify-between">
                 <label className="text-[13px] font-medium text-zinc-900">
-                  传统 ~mods 目录 (.pak)
+                  游戏 ~mods 目录（独立 .pak 模组）
                 </label>
                 {paths && (
                   <span
@@ -272,6 +274,7 @@ export function SettingsPage({
               <input
                 type="text"
                 value={form.paks_mods_dir}
+                title={form.paks_mods_dir}
                 onChange={(e) => setForm({ ...form, paks_mods_dir: e.target.value })}
                 className="w-full h-[34px] px-3 rounded-xl bg-white border border-zinc-200/90 text-[13px] text-zinc-900 font-mono focus:outline-none focus:border-zinc-900 transition-colors"
               />
@@ -283,6 +286,7 @@ export function SettingsPage({
               <input
                 type="text"
                 value={form.vault_dir}
+                title={form.vault_dir || settings.resolved_vault_dir}
                 onChange={(e) => setForm({ ...form, vault_dir: e.target.value })}
                 placeholder={`默认：${settings.resolved_vault_dir}`}
                 className="w-full h-[34px] px-3 rounded-xl bg-white border border-zinc-200/90 text-[13px] text-zinc-900 font-mono placeholder:text-zinc-400 focus:outline-none focus:border-zinc-900 transition-colors"
@@ -491,6 +495,7 @@ export function SettingsPage({
               <input
                 type="text"
                 value={form.downloads_dir}
+                title={form.downloads_dir || settings.resolved_downloads_dir}
                 onChange={(e) => setForm({ ...form, downloads_dir: e.target.value })}
                 placeholder={`默认：${settings.resolved_downloads_dir}`}
                 className="w-full h-[34px] px-3 rounded-xl bg-white border border-zinc-200/90 text-[13px] text-zinc-900 font-mono placeholder:text-zinc-400 focus:outline-none focus:border-zinc-900 transition-colors"
@@ -549,6 +554,7 @@ export function SettingsPage({
               <input
                 type="text"
                 value={form.game_executable}
+                title={form.game_executable}
                 onChange={(e) => setForm({ ...form, game_executable: e.target.value })}
                 placeholder="留空则默认通过 Steam (steam://run/2456740) 启动"
                 className="w-full h-[34px] px-3 rounded-xl bg-white border border-zinc-200/90 text-[13px] text-zinc-900 font-mono placeholder:text-zinc-400 focus:outline-none focus:border-zinc-900 transition-colors"
@@ -573,7 +579,7 @@ export function SettingsPage({
                 type="button"
                 disabled={modifiedCount === 0 || busyAction !== null}
                 onClick={handleReset}
-                className="h-8 px-4 rounded-full bg-white border border-zinc-200/90 text-[12px] font-medium text-zinc-700 hover:bg-zinc-100 transition-colors disabled:opacity-40"
+                className="h-8 px-4 rounded-full bg-white border border-zinc-200/90 text-[12px] font-medium text-zinc-700 hover:bg-zinc-100 transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
               >
                 撤销修改
               </button>
@@ -581,7 +587,7 @@ export function SettingsPage({
                 type="button"
                 disabled={modifiedCount === 0 || busyAction !== null}
                 onClick={() => void handleSave()}
-                className="h-8 px-4 rounded-full bg-zinc-900 hover:bg-zinc-800 text-white text-[12px] font-medium transition-colors disabled:opacity-40"
+                className="h-8 px-4 rounded-full bg-zinc-900 hover:bg-zinc-800 text-white text-[12px] font-medium transition-colors disabled:bg-zinc-200 disabled:text-zinc-400 disabled:hover:bg-zinc-200 disabled:cursor-not-allowed"
               >
                 {busyAction === 'save-settings' ? '保存中...' : '保存设置'}
               </button>

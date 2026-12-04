@@ -27,6 +27,7 @@ export type NavTab =
   | 'overview'
   | 'canvas-community'
   | 'curseforge'
+  | 'connect'
   | 'local-mods'
   | 'canvas-presets'
   | 'saves'
@@ -102,6 +103,9 @@ export interface SaveModEntry {
 
 export interface SaveRecord {
   save_id: string;
+  save_group_id?: string;
+  last_modified?: string;
+  has_modinfo?: boolean;
   is_autosave: boolean;
   is_main: boolean;
   mod_count: number;

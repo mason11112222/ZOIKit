@@ -148,7 +148,8 @@
 │                           │
 │  在线发现                  │  (弱化分组标签 text-zinc-400，不可点击)
 │  ├─ Canvas 社区    [内置] │  ← Phase 4 Electron WebContentsView（Web 模式下展示引导卡片）
-│  └─ CurseForge 商店       │  ← 原生 API 浏览/搜索/分类过滤/详情抽屉/一键安装
+│  ├─ CurseForge 商店       │  ← 原生 API 浏览/搜索/分类过滤/横向推荐栏/详情抽屉/一键安装
+│  └─ Connect 服装   [预留] │  ← CLO-SET Connect inZOI 专区入口（Phase 4 之后深度集成）
 │                           │
 │  本地内容                  │
 │  ├─ 本地模组        [91]  │  ← 全量启停/批量/拖拽排序/.pak 真实启停/拖入备份安装
@@ -273,6 +274,9 @@ ZOIKit/  (D:\Projects\ZOIKit)
 2. **Canvas 作品前置 Mod 实时嗅探 + 右侧伴随栏**：
    - 通过 `WebContentsView` 的 `preload` 轻量监听 `fetch` / `XMLHttpRequest` 响应或主进程网络响应嗅探，在用户打开 `canvas.playinzoi.com` 作品详情页时提取该作品依赖的 `ugc_id` 列表；
    - 不侵入修改 Canvas 官网 DOM，而是在主界面右侧展开原生 React **「前置依赖伴随栏」**，实时显示已有/缺失清单并提供**「一键补齐全部缺失前置」**按钮。
+3. **本地 Canvas 预设按需直达原帖（替代批量抓取）**：
+   - 因本地 `meta.json` 中的 `Author`（大量混搭预设写入 `UserCreated/Local`）和旧昵称快照不可靠，且 `canvas.playinzoi.com` 无公开 REST API，Web 模式下不在预设页展示易误导的作者/目录路径，也不做后台批量抓取；
+   - 在 Phase 4 具备持久登录态的内置「Canvas 社区」视图后，于本地「Canvas 预设」详情抽屉按需提供 **「尝试在内置 Canvas 打开原帖」** 按钮（仅在用户主动点击时跳转 `https://canvas.playinzoi.com/en-US/canvas/<gal-id>`），兼顾可溯源性与零风控风险。
 
 ---
 

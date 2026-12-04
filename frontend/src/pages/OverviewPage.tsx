@@ -174,7 +174,7 @@ export function OverviewPage({
                         <strong className="font-medium text-zinc-900 tabular-nums">
                           {health.managed_at_risk_count} 项
                         </strong>{' '}
-                        尚未备份至安全库
+                        尚未迁移备份至安全库
                       </>
                     )}
                   </p>
@@ -218,11 +218,40 @@ export function OverviewPage({
                     className="px-3 py-2 rounded-lg bg-white/80 border border-rose-200/70 flex items-center justify-between gap-2"
                   >
                     <span className="text-zinc-800 truncate">{mod.name}</span>
-                    <span className="text-[11px] text-rose-600 shrink-0">官方目录 · 未备份</span>
+                    <span className="text-[11px] text-rose-600 shrink-0">官方目录 · 未迁移备份</span>
                   </div>
                 ))}
               </div>
             )}
+          </section>
+        ) : mainSaveMissingMods.length > 0 || health.missing_cf_mods > 0 ? (
+          <section className="bg-zinc-50 border border-zinc-200/90 rounded-xl px-5 py-4 flex flex-wrap items-center justify-between gap-4">
+            <div className="flex items-center gap-3.5 min-w-0">
+              <div className="w-9 h-9 rounded-lg bg-amber-50 border border-amber-200/70 flex items-center justify-center shrink-0">
+                <AlertTriangle className="w-5 h-5 text-amber-600" />
+              </div>
+              <div className="flex flex-col gap-0.5 min-w-0">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h2 className="text-[14px] font-semibold text-zinc-900 tabular-nums">
+                    安全库部署正常，仍有 {health.missing_cf_mods} 项缺失前置待补齐
+                  </h2>
+                  <span className="text-[11px] text-emerald-700 bg-emerald-50 border border-emerald-200/70 px-2 py-0.5 rounded-full font-medium">
+                    modstate.json 已同步
+                  </span>
+                </div>
+                <p className="text-[12px] text-zinc-600 tabular-nums">
+                  主存档当前缺 {mainSaveMissingMods.length} 项模组 · 安全库 {health.vault_deployed} /{' '}
+                  {health.vault_total} 项处于防清空部署状态
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate('missing')}
+              className="bg-zinc-900 hover:bg-zinc-800 text-white rounded-full h-[32px] px-4 text-[12px] font-medium transition-colors shrink-0"
+            >
+              前往缺失补齐
+            </button>
           </section>
         ) : (
           <section className="bg-emerald-50/50 border border-emerald-200/80 rounded-xl px-5 py-4 flex flex-wrap items-center justify-between gap-4">
@@ -233,7 +262,7 @@ export function OverviewPage({
               <div className="flex flex-col gap-0.5">
                 <div className="flex items-center gap-2">
                   <h2 className="text-[14px] font-semibold text-zinc-900">
-                    开玩前体检通过：安全库与模组部署状态正常
+                    开玩前体检通过：安全库与模组部署全部就绪
                   </h2>
                   <span className="text-[11px] text-emerald-700 bg-emerald-50 border border-emerald-200/70 px-2 py-0.5 rounded-full font-medium">
                     modstate.json 已同步
@@ -261,7 +290,7 @@ export function OverviewPage({
           <div className="relative h-[126px] group hover:z-30">
             <div
               onClick={() => onNavigate('saves')}
-              className="absolute inset-x-0 top-0 min-h-full bg-white border border-zinc-200/90 group-hover:border-zinc-300 group-hover:shadow-md rounded-xl p-4 flex flex-col justify-between cursor-pointer transition-all duration-200 ease-out group-hover:scale-[1.06] group-hover:-translate-y-1"
+              className="absolute inset-x-0 top-0 min-h-full bg-white border border-zinc-200/90 group-hover:border-zinc-300 rounded-xl p-4 flex flex-col justify-between cursor-pointer transition-all duration-200 ease-out group-hover:scale-[1.06] group-hover:-translate-y-1"
             >
               <div className="flex flex-col gap-2.5">
                 <div className="flex items-center justify-between w-full">
@@ -330,7 +359,7 @@ export function OverviewPage({
           <div className="relative h-[126px] group hover:z-30">
             <div
               onClick={() => onNavigate('backup-repair')}
-              className="absolute inset-x-0 top-0 min-h-full bg-white border border-zinc-200/90 group-hover:border-zinc-300 group-hover:shadow-md rounded-xl p-4 flex flex-col justify-between cursor-pointer transition-all duration-200 ease-out group-hover:scale-[1.06] group-hover:-translate-y-1"
+              className="absolute inset-x-0 top-0 min-h-full bg-white border border-zinc-200/90 group-hover:border-zinc-300 rounded-xl p-4 flex flex-col justify-between cursor-pointer transition-all duration-200 ease-out group-hover:scale-[1.06] group-hover:-translate-y-1"
             >
               <div className="flex flex-col gap-3">
                 <div className="flex items-center justify-between w-full">
@@ -363,8 +392,8 @@ export function OverviewPage({
                         }`}
                       >
                         {health.managed_at_risk_count > 0
-                          ? `${health.managed_at_risk_count} 项未备份`
-                          : '无待抢救项'}
+                          ? `${health.managed_at_risk_count} 项未迁移备份`
+                          : '无待迁移备份项'}
                       </span>
                     </div>
                     <div className="flex items-center justify-between">
@@ -384,7 +413,7 @@ export function OverviewPage({
           <div className="relative h-[126px] group hover:z-30">
             <div
               onClick={() => onNavigate('profiles')}
-              className="absolute inset-x-0 top-0 min-h-full bg-white border border-zinc-200/90 group-hover:border-zinc-300 group-hover:shadow-md rounded-xl p-4 flex flex-col justify-between cursor-pointer transition-all duration-200 ease-out group-hover:scale-[1.06] group-hover:-translate-y-1"
+              className="absolute inset-x-0 top-0 min-h-full bg-white border border-zinc-200/90 group-hover:border-zinc-300 rounded-xl p-4 flex flex-col justify-between cursor-pointer transition-all duration-200 ease-out group-hover:scale-[1.06] group-hover:-translate-y-1"
             >
               <div className="flex flex-col gap-3">
                 <div className="flex items-center justify-between w-full">
@@ -443,7 +472,7 @@ export function OverviewPage({
           <div className="relative h-[126px] group hover:z-30">
             <div
               onClick={() => onNavigate('missing')}
-              className="absolute inset-x-0 top-0 min-h-full bg-white border border-zinc-200/90 group-hover:border-zinc-300 group-hover:shadow-md rounded-xl p-4 flex flex-col justify-between cursor-pointer transition-all duration-200 ease-out group-hover:scale-[1.06] group-hover:-translate-y-1"
+              className="absolute inset-x-0 top-0 min-h-full bg-white border border-zinc-200/90 group-hover:border-zinc-300 rounded-xl p-4 flex flex-col justify-between cursor-pointer transition-all duration-200 ease-out group-hover:scale-[1.06] group-hover:-translate-y-1"
             >
               <div className="flex flex-col gap-3">
                 <div className="flex items-center justify-between w-full">
@@ -510,7 +539,7 @@ export function OverviewPage({
                   const needsRepair = item.enabled && !item.deployed;
                   const sourceTag =
                     item.kind === 'pak'
-                      ? '传统 .pak'
+                      ? '独立 .pak 模组'
                       : item.ugc_id
                         ? 'CurseForge 备份'
                         : '本地入库';
@@ -728,7 +757,7 @@ export function OverviewPage({
                   <div className="flex items-center gap-2.5">
                     <Trash2 className="w-4 h-4 text-zinc-400 group-hover:text-zinc-700" />
                     <span className="text-[13px] text-zinc-700 group-hover:text-zinc-900">
-                      扫描并清理零引用孤儿模组
+                      扫描并清理零引用模组
                       {health.orphan_vault_count > 0 ? ` (${health.orphan_vault_count})` : ''}
                     </span>
                   </div>

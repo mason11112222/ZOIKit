@@ -289,8 +289,8 @@ export function LocalModsPage({
     { id: 'all', label: '全部', count: counts.all },
     { id: 'enabled', label: '已启用', count: counts.enabled },
     { id: 'disabled', label: '已停用', count: counts.disabled },
-    { id: 'pak', label: '传统 .pak', count: counts.pak },
     { id: 'unbacked', label: '未备份', count: counts.unbacked },
+    { id: 'pak', label: '独立 .pak 模组', count: counts.pak },
     { id: 'official', label: '官方目录', count: counts.official, danger: counts.official > 0 },
   ];
 
@@ -382,56 +382,24 @@ export function LocalModsPage({
 
         {/* 2. 筛选与多选批量工具栏 */}
         <div className="space-y-2.5">
+          {/* 第一行：搜索 + 来源筛选，左右对齐 */}
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5 flex-1 min-w-0 flex-wrap">
-              <div className="relative w-64 shrink-0">
-                <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="text"
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  placeholder="筛选模组名称、project_name 或作者..."
-                  className="w-full h-8 pl-8 pr-3 rounded-xl bg-white border border-zinc-200/90 text-[12px] text-zinc-900 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-900 transition-colors"
-                />
-              </div>
-
-              <div className="flex items-center gap-1.5 flex-wrap">
-                {filterPills.map((pill) => {
-                  const active = quickFilter === pill.id;
-                  return (
-                    <button
-                      key={pill.id}
-                      type="button"
-                      onClick={() => setQuickFilter(pill.id)}
-                      className={`h-7 px-3 rounded-full text-[12px] font-medium whitespace-nowrap transition-colors tabular-nums ${
-                        active
-                          ? 'bg-zinc-900 text-white'
-                          : 'bg-zinc-100 text-zinc-600 hover:text-zinc-900 hover:bg-zinc-200/70'
-                      }`}
-                    >
-                      {pill.label}{' '}
-                      <span
-                        className={`ml-0.5 ${
-                          active
-                            ? 'opacity-80'
-                            : pill.danger
-                              ? 'text-rose-600 font-semibold'
-                              : 'text-zinc-400'
-                        }`}
-                      >
-                        {pill.count}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
+            <div className="relative w-72 max-w-full shrink-0">
+              <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="筛选模组名称、project_name 或作者..."
+                className="w-full h-8 pl-8 pr-3 rounded-xl bg-white border border-zinc-200/90 text-[12px] text-zinc-900 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-900 transition-colors"
+              />
             </div>
 
             <div className="flex items-center gap-2 shrink-0">
               <select
                 value={sourceFilter}
                 onChange={(e) => setSourceFilter(e.target.value)}
-                className="h-8 pl-3 pr-7 rounded-xl bg-white border border-zinc-200/90 text-[12px] text-zinc-700 focus:outline-none focus:border-zinc-900 cursor-pointer"
+                className="h-8 pl-3 pr-7 rounded-xl bg-white border border-zinc-200/90 text-[12px] text-zinc-700 focus:outline-none focus:border-zinc-900 cursor-pointer whitespace-nowrap"
               >
                 <option value="all">按存档/预设筛选：全部来源</option>
                 <option value="main_save">主存档必需</option>
@@ -450,12 +418,44 @@ export function LocalModsPage({
                   type="button"
                   disabled={busyAction !== null}
                   onClick={() => void handleEnableOnlyFiltered()}
-                  className="h-8 px-3 rounded-full bg-white border border-zinc-200/90 text-zinc-800 hover:bg-zinc-100 text-[12px] font-medium transition-colors"
+                  className="h-8 px-3 rounded-full bg-white border border-zinc-200/90 text-zinc-800 hover:bg-zinc-100 text-[12px] font-medium transition-colors whitespace-nowrap shrink-0"
                 >
                   仅启用此筛选集
                 </button>
               )}
             </div>
+          </div>
+
+          {/* 第二行：6 个快捷筛选胶囊 */}
+          <div className="flex items-center gap-1.5 flex-wrap">
+            {filterPills.map((pill) => {
+              const active = quickFilter === pill.id;
+              return (
+                <button
+                  key={pill.id}
+                  type="button"
+                  onClick={() => setQuickFilter(pill.id)}
+                  className={`h-7 px-3 rounded-full text-[12px] font-medium whitespace-nowrap transition-colors tabular-nums shrink-0 ${
+                    active
+                      ? 'bg-zinc-900 text-white'
+                      : 'bg-zinc-100 text-zinc-600 hover:text-zinc-900 hover:bg-zinc-200/70'
+                  }`}
+                >
+                  {pill.label}{' '}
+                  <span
+                    className={`ml-0.5 ${
+                      active
+                        ? 'opacity-80'
+                        : pill.danger
+                          ? 'text-rose-600 font-semibold'
+                          : 'text-zinc-400'
+                    }`}
+                  >
+                    {pill.count}
+                  </span>
+                </button>
+              );
+            })}
           </div>
 
           {/* 批量操作条 */}
@@ -514,11 +514,11 @@ export function LocalModsPage({
         </div>
 
         {/* 3. 全宽紧凑模组管理表格 */}
-        <div className="rounded-xl border border-zinc-200/90 bg-white overflow-visible">
-          <table className="w-full text-left border-collapse">
+        <div className="rounded-xl border border-zinc-200/90 bg-white overflow-x-auto">
+          <table className="w-full min-w-[820px] text-left border-collapse">
             <thead>
               <tr className="border-b border-zinc-200/90 bg-[#FAFAFA] text-zinc-400 text-[11px] font-medium">
-                <th className="w-10 py-2.5 pl-3.5 pr-1">
+                <th className="w-10 py-2.5 pl-3.5 pr-1 whitespace-nowrap">
                   <input
                     type="checkbox"
                     checked={allVisibleSelected}
@@ -527,14 +527,14 @@ export function LocalModsPage({
                     className="w-3.5 h-3.5 rounded border-zinc-300 accent-zinc-900 cursor-pointer"
                   />
                 </th>
-                <th className="w-7 py-2.5 px-1" title="拖拽调整加载顺序" />
-                <th className="w-20 py-2.5 px-2 font-mono">顺序</th>
-                <th className="py-2.5 px-3">模组名称与项目标识</th>
-                <th className="w-40 py-2.5 px-3">类型与来源</th>
-                <th className="w-36 py-2.5 px-3">版本兼容</th>
-                <th className="w-32 py-2.5 px-3">反向引用</th>
-                <th className="w-20 py-2.5 px-3 text-center">启停</th>
-                <th className="w-12 py-2.5 pl-1 pr-3.5 text-right">操作</th>
+                <th className="w-7 py-2.5 px-1 whitespace-nowrap" title="拖拽调整加载顺序" />
+                <th className="w-20 py-2.5 px-2 font-mono whitespace-nowrap">顺序</th>
+                <th className="min-w-[220px] py-2.5 px-3 whitespace-nowrap">模组名称与项目标识</th>
+                <th className="w-40 py-2.5 px-3 whitespace-nowrap">类型与来源</th>
+                <th className="w-36 py-2.5 px-3 whitespace-nowrap">版本兼容性</th>
+                <th className="w-32 py-2.5 px-3 whitespace-nowrap">反向引用</th>
+                <th className="w-20 py-2.5 px-3 text-center whitespace-nowrap">启停</th>
+                <th className="w-12 py-2.5 pl-1 pr-3.5 text-right whitespace-nowrap">操作</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-zinc-100 text-[13px]">
@@ -591,10 +591,10 @@ export function LocalModsPage({
                       <td className="py-2.5 px-1 text-zinc-300 hover:text-zinc-600 cursor-grab">
                         <GripVertical className="w-3.5 h-3.5" />
                       </td>
-                      <td className="py-2.5 px-2 font-mono text-[12px] text-zinc-500 tabular-nums">
+                      <td className="py-2.5 px-2 font-mono text-[12px] text-zinc-500 tabular-nums whitespace-nowrap">
                         {orderDisplay}
                       </td>
-                      <td className="py-2.5 px-3 max-w-[280px]">
+                      <td className="py-2.5 px-3 min-w-[220px]">
                         <div
                           className={`font-medium leading-tight truncate ${
                             mod.enabled ? 'text-zinc-900' : 'text-zinc-500'
@@ -607,10 +607,10 @@ export function LocalModsPage({
                           {mod.project_name || (mod.ugc_id ? `ugc_id: ${mod.ugc_id}` : mod.key)}
                         </div>
                       </td>
-                      <td className="py-2.5 px-3">
+                      <td className="py-2.5 px-3 whitespace-nowrap">
                         <PresenceBadge presence={mod.presence} kind={mod.kind} />
                       </td>
-                      <td className="py-2.5 px-3">
+                      <td className="py-2.5 px-3 whitespace-nowrap">
                         <CompatBadge
                           status={mod.compat_status}
                           validatedGameVersion={mod.validated_game_version}
@@ -618,8 +618,10 @@ export function LocalModsPage({
                           kind={mod.kind}
                         />
                       </td>
-                      <td className="py-2.5 px-3 text-[12px] text-zinc-600">{formatRefs(mod)}</td>
-                      <td className="py-2.5 px-3 text-center">
+                      <td className="py-2.5 px-3 text-[12px] text-zinc-600 whitespace-nowrap">
+                        {formatRefs(mod)}
+                      </td>
+                      <td className="py-2.5 px-3 text-center whitespace-nowrap">
                         <ToggleSwitch
                           checked={mod.enabled}
                           disabled={!mod.project_name || busyAction !== null}
@@ -627,7 +629,7 @@ export function LocalModsPage({
                           ariaLabel={`切换 ${mod.name} 启停状态`}
                         />
                       </td>
-                      <td className="py-2.5 pl-1 pr-3.5 text-right relative">
+                      <td className="py-2.5 pl-1 pr-3.5 text-right relative whitespace-nowrap">
                         <button
                           type="button"
                           onClick={() =>
@@ -645,7 +647,7 @@ export function LocalModsPage({
 
                         {openMenuKey === mod.key && (
                           <div
-                            className="absolute right-3.5 top-10 z-30 w-40 py-1 rounded-xl bg-white border border-zinc-200/90 shadow-lg text-left"
+                            className="absolute right-3.5 top-10 z-30 w-44 py-1 rounded-xl bg-white border border-zinc-200/90 shadow-lg text-left whitespace-normal"
                             onMouseLeave={() => setOpenMenuKey(null)}
                           >
                             {mod.vault_item_id && (
@@ -684,7 +686,7 @@ export function LocalModsPage({
                                 className="w-full px-3 py-1.5 text-[12px] text-amber-700 hover:bg-amber-50 flex items-center gap-2 transition-colors"
                               >
                                 <ShieldCheck className="w-3.5 h-3.5 text-amber-600" />
-                                <span>抢救备份至安全库</span>
+                                <span>迁移备份至安全库</span>
                               </button>
                             )}
                             {mod.disk_path && (

@@ -24,6 +24,7 @@ from backend.tests.test_phase1 import (
     OUTFIT_PROJECT,
     build_workspace,
     find_mod,
+    modinfo_entry,
     modstate,
     settings_for,
     write_json,
@@ -909,3 +910,74 @@ def test_curseforge_versioned_install_uses_requested_file(
     assert stored.latest_file_name == "shop-dress-1.2.zip"
     assert (workspace["docs"] / "Mods" / SHOP_PROJECT / "shop.pak").is_file()
     assert client.get("/api/vault").json()[0]["project_name"] == SHOP_PROJECT
+
+
+# ---------------------------------------------------------------------------
+# 6. 多存档组（SaveGames + ModSave）切换
+# ---------------------------------------------------------------------------
+
+
+def test_multi_save_groups_including_vanilla_savegames(
+    tmp_path: Path,
+    workspace: dict[str, Path],
+    make_client: Any,
+) -> None:
+    docs = workspace["docs"]
+    mod_group = MAIN_SAVE_ID
+    mod_autosave = f"{mod_group}_AutoSave_1"
+    vanilla_group = "20261205-180000"
+
+    # 存档组 1：带 ModSave 清单的主档 + 1 个自动存档槽位
+    savegames_group = docs / "SaveGames" / mod_group
+    savegames_group.mkdir(parents=True, exist_ok=True)
+    (savegames_group / f"{mod_group}.usvx").write_bytes(b"USVX")
+    (savegames_group / f"{mod_autosave}.usvx").write_bytes(b"USVX")
+    modsave_group = docs / "ModSave" / mod_group
+    write_json(
+        modsave_group / mod_group / "ModInfo.json",
+        {"ModInfo": [modinfo_entry(HIGHLIGHT_PROJECT, CF_B, "20261126.17532.W.MODKIT.EGS")]},
+    )
+    write_json(
+        modsave_group / mod_autosave / "ModInfo.json",
+        {"ModInfo": [modinfo_entry(LEGACY_PROJECT, CF_C, "20261015.0900.W.MODKIT.EGS")]},
+    )
+
+    # 存档组 2：完全纯净（无 ModSave 目录）的 SaveGames 存档组
+    vanilla_dir = docs / "SaveGames" / vanilla_group
+    vanilla_dir.mkdir(parents=True, exist_ok=True)
+    (vanilla_dir / f"{vanilla_group}.usvx").write_bytes(b"USVX")
+
+    client = make_client(game_running_checker=lambda: False)
+    snapshot = client.get("/api/scan").json()
+    saves = {save["save_id"]: save for save in snapshot["saves"]}
+
+    assert len(snapshot["saves"]) == 3
+    assert set(saves) == {mod_group, mod_autosave, vanilla_group}
+
+    for save_id in (mod_group, mod_autosave):
+        save = saves[save_id]
+        assert save["save_group_id"] == mod_group
+        assert save["has_modinfo"] is True
+        assert save["mod_count"] == 1
+        assert save["last_modified"]
+    assert saves[mod_group]["is_main"] is True
+    assert saves[mod_autosave]["is_autosave"] is True
+
+    vanilla = saves[vanilla_group]
+    assert vanilla["save_group_id"] == vanilla_group
+    assert vanilla["has_modinfo"] is False
+    assert vanilla["mod_count"] == 0
+    assert vanilla["installed_count"] == 0
+    assert vanilla["missing_count"] == 0
+    assert vanilla["mods"] == []
+    assert vanilla["is_autosave"] is False
+    assert vanilla["last_modified"]
+
+    # 切换主存档到纯净存档组后，多组信息保持稳定
+    switched = client.put("/api/settings", json={"main_save_id": vanilla_group})
+    assert switched.status_code == 200, switched.text
+    after = {save["save_id"]: save for save in client.get("/api/scan").json()["saves"]}
+    assert after[vanilla_group]["is_main"] is True
+    assert after[mod_group]["is_main"] is False
+    assert after[mod_group]["save_group_id"] == mod_group
+    assert after[vanilla_group]["has_modinfo"] is False

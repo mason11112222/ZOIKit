@@ -5,6 +5,7 @@ const TAB_TITLES: Record<NavTab, string> = {
   overview: '总览',
   'canvas-community': 'Canvas 社区',
   curseforge: 'CurseForge 商店',
+  connect: 'Connect 服装',
   'local-mods': '本地模组',
   'canvas-presets': 'Canvas 预设',
   saves: '游戏存档',
