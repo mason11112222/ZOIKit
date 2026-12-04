@@ -1,0 +1,291 @@
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+
+from pydantic import TypeAdapter, ValidationError
+
+from backend.models import CurseForgeMeta, VaultItemKind, VaultItemRecord
+
+_CF_MODS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS cf_mods (
+    ugc_id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    author TEXT NOT NULL,
+    thumbnail_url TEXT,
+    website_url TEXT NOT NULL,
+    latest_file_id INTEGER,
+    latest_file_name TEXT,
+    latest_file_date TEXT,
+    download_url TEXT,
+    allow_mod_distribution INTEGER,
+    dependencies_json TEXT NOT NULL,
+    source TEXT NOT NULL,
+    fetched_at TEXT NOT NULL
+)
+"""
+
+_VAULT_ITEMS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS vault_items (
+    item_id TEXT PRIMARY KEY,
+    project_name TEXT NOT NULL UNIQUE,
+    ugc_id INTEGER,
+    display_name TEXT NOT NULL,
+    source_filename TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    load_order INTEGER NOT NULL DEFAULT 0,
+    ingested_at TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL DEFAULT 0
+)
+"""
+
+_CF_MODS_UPSERT = """
+INSERT INTO cf_mods (
+    ugc_id, name, author, thumbnail_url, website_url,
+    latest_file_id, latest_file_name, latest_file_date, download_url,
+    allow_mod_distribution, dependencies_json, source, fetched_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(ugc_id) DO UPDATE SET
+    name = excluded.name,
+    author = excluded.author,
+    thumbnail_url = excluded.thumbnail_url,
+    website_url = excluded.website_url,
+    latest_file_id = excluded.latest_file_id,
+    latest_file_name = excluded.latest_file_name,
+    latest_file_date = excluded.latest_file_date,
+    download_url = excluded.download_url,
+    allow_mod_distribution = excluded.allow_mod_distribution,
+    dependencies_json = excluded.dependencies_json,
+    source = excluded.source,
+    fetched_at = excluded.fetched_at
+"""
+
+_VAULT_ITEMS_UPSERT = """
+INSERT INTO vault_items (
+    item_id, project_name, ugc_id, display_name, source_filename,
+    kind, enabled, load_order, ingested_at, size_bytes
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(project_name) DO UPDATE SET
+    ugc_id = excluded.ugc_id,
+    display_name = excluded.display_name,
+    source_filename = excluded.source_filename,
+    kind = excluded.kind,
+    enabled = excluded.enabled,
+    load_order = excluded.load_order,
+    ingested_at = excluded.ingested_at,
+    size_bytes = excluded.size_bytes
+"""
+
+_CF_MODS_SELECT = """
+SELECT ugc_id, name, author, thumbnail_url, website_url,
+       latest_file_id, latest_file_name, latest_file_date, download_url,
+       allow_mod_distribution, dependencies_json, source, fetched_at
+FROM cf_mods
+"""
+
+_VAULT_ITEMS_SELECT = """
+SELECT item_id, project_name, ugc_id, display_name, source_filename,
+       kind, enabled, load_order, ingested_at, size_bytes
+FROM vault_items
+"""
+
+_INT_LIST = TypeAdapter(list[int])
+
+
+def _to_bool(value: int | None, default: bool = False) -> bool:
+    if value is None:
+        return default
+    return bool(value)
+
+
+def _to_optional_bool(value: object) -> bool | None:
+    return None if value is None else bool(value)
+
+
+def _to_int(value: object) -> int | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+class Database:
+    def __init__(self, db_path: Path) -> None:
+        self.db_path = Path(db_path)
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
+        self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
+        self._conn.row_factory = sqlite3.Row
+        with self._lock:
+            self._conn.execute("PRAGMA journal_mode=WAL")
+            self._conn.execute("PRAGMA synchronous=NORMAL")
+            with self._tx() as conn:
+                conn.execute(_CF_MODS_SCHEMA)
+                conn.execute(_VAULT_ITEMS_SCHEMA)
+
+    def close(self) -> None:
+        with self._lock:
+            self._conn.close()
+
+    def __enter__(self) -> Database:
+        return self
+
+    def __exit__(self, exc_type: object, exc: object, tb: object) -> None:
+        self.close()
+
+    @contextmanager
+    def _tx(self) -> Iterator[sqlite3.Connection]:
+        with self._lock:
+            with self._conn:
+                yield self._conn
+
+    def get_cf_mods(self, ugc_ids: list[int] | None = None) -> dict[int, CurseForgeMeta]:
+        sql = _CF_MODS_SELECT
+        params: list[object] = []
+        if ugc_ids is not None:
+            wanted = sorted({int(ugc_id) for ugc_id in ugc_ids})
+            if not wanted:
+                return {}
+            sql += f" WHERE ugc_id IN ({', '.join('?' for _ in wanted)})"
+            params.extend(wanted)
+        with self._lock:
+            rows = self._conn.execute(sql + " ORDER BY ugc_id", params).fetchall()
+        result: dict[int, CurseForgeMeta] = {}
+        for row in rows:
+            meta = self._row_to_cf_meta(row)
+            if meta is not None:
+                result[meta.ugc_id] = meta
+        return result
+
+    def upsert_cf_mods(self, items: list[CurseForgeMeta]) -> None:
+        if not items:
+            return
+        params = [self._cf_meta_to_params(item) for item in items]
+        with self._tx() as conn:
+            conn.executemany(_CF_MODS_UPSERT, params)
+
+    def list_vault_items(self) -> list[VaultItemRecord]:
+        with self._lock:
+            rows = self._conn.execute(_VAULT_ITEMS_SELECT + " ORDER BY load_order, project_name").fetchall()
+        return [record for row in rows if (record := self._row_to_vault_item(row)) is not None]
+
+    def get_vault_item(self, item_id: str) -> VaultItemRecord | None:
+        with self._lock:
+            row = self._conn.execute(_VAULT_ITEMS_SELECT + " WHERE item_id = ?", (item_id,)).fetchone()
+        return None if row is None else self._row_to_vault_item(row)
+
+    def get_vault_item_by_project(self, project_name: str) -> VaultItemRecord | None:
+        with self._lock:
+            row = self._conn.execute(_VAULT_ITEMS_SELECT + " WHERE project_name = ?", (project_name,)).fetchone()
+        return None if row is None else self._row_to_vault_item(row)
+
+    def upsert_vault_item(self, item: VaultItemRecord) -> None:
+        with self._tx() as conn:
+            conn.execute(_VAULT_ITEMS_UPSERT, self._vault_item_to_params(item))
+
+    def update_vault_item_state(
+        self,
+        project_name: str,
+        enabled: bool | None = None,
+        load_order: int | None = None,
+    ) -> None:
+        assignments: list[str] = []
+        params: list[object] = []
+        if enabled is not None:
+            assignments.append("enabled = ?")
+            params.append(1 if enabled else 0)
+        if load_order is not None:
+            assignments.append("load_order = ?")
+            params.append(int(load_order))
+        if not assignments:
+            return
+        params.append(project_name)
+        with self._tx() as conn:
+            conn.execute(f"UPDATE vault_items SET {', '.join(assignments)} WHERE project_name = ?", params)
+
+    def delete_vault_item(self, item_id: str) -> bool:
+        with self._tx() as conn:
+            cursor = conn.execute("DELETE FROM vault_items WHERE item_id = ?", (item_id,))
+        return cursor.rowcount > 0
+
+    @staticmethod
+    def _cf_meta_to_params(item: CurseForgeMeta) -> tuple[object, ...]:
+        distribution = None if item.allow_mod_distribution is None else (1 if item.allow_mod_distribution else 0)
+        return (
+            item.ugc_id,
+            item.name,
+            item.author,
+            item.thumbnail_url,
+            item.website_url,
+            item.latest_file_id,
+            item.latest_file_name,
+            item.latest_file_date,
+            item.download_url,
+            distribution,
+            json.dumps(item.dependencies),
+            item.source,
+            item.fetched_at,
+        )
+
+    @staticmethod
+    def _row_to_cf_meta(row: sqlite3.Row) -> CurseForgeMeta | None:
+        try:
+            dependencies = _INT_LIST.validate_json(row["dependencies_json"] or "[]")
+        except ValidationError:
+            dependencies = []
+        return CurseForgeMeta(
+            ugc_id=int(row["ugc_id"]),
+            name=row["name"],
+            author=row["author"] or "",
+            thumbnail_url=row["thumbnail_url"],
+            website_url=row["website_url"],
+            latest_file_id=_to_int(row["latest_file_id"]),
+            latest_file_name=row["latest_file_name"],
+            latest_file_date=row["latest_file_date"],
+            download_url=row["download_url"],
+            allow_mod_distribution=_to_optional_bool(row["allow_mod_distribution"]),
+            dependencies=dependencies,
+            source=row["source"] or "fallback",
+            fetched_at=row["fetched_at"] or "",
+        )
+
+    @staticmethod
+    def _vault_item_to_params(item: VaultItemRecord) -> tuple[object, ...]:
+        return (
+            item.item_id,
+            item.project_name,
+            item.ugc_id,
+            item.display_name,
+            item.source_filename,
+            VaultItemKind(item.kind).value,
+            1 if item.enabled else 0,
+            item.load_order,
+            item.ingested_at,
+            item.size_bytes,
+        )
+
+    @staticmethod
+    def _row_to_vault_item(row: sqlite3.Row) -> VaultItemRecord | None:
+        try:
+            kind = VaultItemKind(row["kind"])
+        except ValueError:
+            return None
+        return VaultItemRecord(
+            item_id=row["item_id"],
+            project_name=row["project_name"],
+            ugc_id=_to_int(row["ugc_id"]),
+            display_name=row["display_name"] or row["project_name"],
+            source_filename=row["source_filename"] or "",
+            kind=kind,
+            enabled=_to_bool(row["enabled"], True),
+            load_order=_to_int(row["load_order"]) or 0,
+            ingested_at=row["ingested_at"] or "",
+            size_bytes=_to_int(row["size_bytes"]) or 0,
+        )
