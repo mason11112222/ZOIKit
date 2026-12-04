@@ -534,13 +534,24 @@ export function CurseForgeStorePage({
               配置 CurseForge 官方 API Key 后，即可在此直接搜索、筛选分类、查看详情并一键下载安装模组至安全库。
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => onNavigate('settings')}
-            className="h-9 px-5 rounded-full bg-zinc-900 hover:bg-zinc-800 text-white text-[13px] font-medium transition-colors"
-          >
-            前往设置配置 API Key
-          </button>
+          <div className="flex items-center justify-center gap-2.5 flex-wrap">
+            <button
+              type="button"
+              onClick={() => onNavigate('settings')}
+              className="h-9 px-5 rounded-full bg-zinc-900 hover:bg-zinc-800 text-white text-[13px] font-medium transition-colors"
+            >
+              前往设置配置 API Key
+            </button>
+            <a
+              href="https://console.curseforge.com/"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="h-9 px-4 rounded-full bg-white border border-zinc-200/90 hover:bg-zinc-100 text-zinc-700 hover:text-zinc-900 text-[12px] font-medium inline-flex items-center gap-1.5 transition-colors"
+            >
+              <span>免费获取 API Key</span>
+              <ExternalLink className="w-3.5 h-3.5" />
+            </a>
+          </div>
         </div>
       </div>
     );

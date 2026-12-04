@@ -1,4 +1,4 @@
-import { Eye, EyeOff, HelpCircle, Minus, Plus } from 'lucide-react';
+import { ExternalLink, Eye, EyeOff, HelpCircle, Minus, Plus } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import * as api from '../api';
 import { ToggleSwitch } from '../components/ConfirmDialog';
@@ -324,7 +324,7 @@ export function SettingsPage({
                   >
                     <HelpCircle className="w-4 h-4" />
                   </button>
-                  <div className="pointer-events-none opacity-0 translate-y-1 group-hover:opacity-100 group-hover:translate-y-0 group-focus-within:opacity-100 group-focus-within:translate-y-0 transition-all duration-150 absolute left-0 top-full mt-2 z-30 w-[360px] rounded-xl bg-white border border-zinc-200/90 shadow-lg p-3.5 text-[12px] text-zinc-600 space-y-2.5">
+                  <div className="pointer-events-none opacity-0 translate-y-1 group-hover:opacity-100 group-hover:translate-y-0 group-focus-within:opacity-100 group-focus-within:translate-y-0 transition-all duration-150 absolute left-1/2 -translate-x-1/2 top-full mt-2 z-30 w-[360px] rounded-xl bg-white border border-zinc-200/90 shadow-lg p-3.5 text-[12px] text-zinc-600 space-y-2.5">
                     <div className="font-semibold text-zinc-900">防清空部署模式说明</div>
                     <div className="space-y-2 leading-relaxed">
                       <div className="flex items-start gap-2">
@@ -389,7 +389,39 @@ export function SettingsPage({
 
             <div className="flex flex-col gap-1.5">
               <div className="flex items-center justify-between gap-2 flex-wrap">
-                <label className="text-[13px] font-medium text-zinc-900">CurseForge API Key</label>
+                <div className="flex items-center gap-1.5">
+                  <label className="text-[13px] font-medium text-zinc-900">CurseForge API Key</label>
+                  {/* API Key 获取方法问号悬浮卡 */}
+                  <div className="relative group inline-flex items-center">
+                    <button
+                      type="button"
+                      aria-label="查看 CurseForge API Key 获取方法"
+                      className="w-6 h-6 rounded-full flex items-center justify-center text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 transition-colors"
+                    >
+                      <HelpCircle className="w-4 h-4" />
+                    </button>
+                    <div className="pointer-events-none opacity-0 translate-y-1 group-hover:opacity-100 group-hover:translate-y-0 group-focus-within:opacity-100 group-focus-within:translate-y-0 transition-all duration-150 absolute left-1/2 -translate-x-1/2 top-full mt-2 z-30 w-[380px] rounded-xl bg-white border border-zinc-200/90 shadow-lg p-3.5 text-[12px] text-zinc-600 space-y-2.5">
+                      <div className="font-semibold text-zinc-900">如何免费获取 CurseForge API Key</div>
+                      <ol className="space-y-1.5 leading-relaxed list-decimal list-inside marker:text-zinc-400 marker:font-medium">
+                        <li>
+                          访问 <span className="font-mono text-zinc-900">console.curseforge.com</span>，使用 Google、Overwolf 或 Twitch 账号登录。
+                        </li>
+                        <li>
+                          首次进入按提示创建一个组织（Organization，名称可随意填写）。
+                        </li>
+                        <li>
+                          在左侧菜单打开 <span className="font-medium text-zinc-900">API Keys</span>，复制生成的密钥（通常以 <span className="font-mono text-zinc-900">$2a$10$</span> 开头）。
+                        </li>
+                        <li>
+                          粘贴到下方输入框，点击「测试连通性」验证通过后保存设置即可。
+                        </li>
+                      </ol>
+                      <div className="text-[11px] text-zinc-400 pt-2 border-t border-zinc-100 leading-relaxed">
+                        密钥仅保存在本机，用于访问 CurseForge 官方 API 浏览商店、解析模组名称与封面。
+                      </div>
+                    </div>
+                  </div>
+                </div>
                 <span
                   className={`flex items-center gap-1.5 text-[12px] font-medium ${
                     testResult
@@ -467,6 +499,19 @@ export function SettingsPage({
                     清除
                   </button>
                 )}
+              </div>
+
+              <div className="flex items-center justify-between gap-2 flex-wrap pt-0.5 text-[11px] text-zinc-500">
+                <span>免费申请并仅保存在本机，用于商店浏览、缺失模组解析与直链下载。</span>
+                <a
+                  href="https://console.curseforge.com/"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 text-zinc-700 hover:text-zinc-900 font-medium shrink-0 transition-colors"
+                >
+                  <span>前往 CurseForge 控制台获取</span>
+                  <ExternalLink className="w-3 h-3" />
+                </a>
               </div>
             </div>
           </section>

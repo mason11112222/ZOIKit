@@ -11,12 +11,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BackendManager } from './backend-manager.mjs';
+import { CanvasViewManager } from './canvas-view.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const projectRoot = path.resolve(__dirname, '..');
 
 let mainWindow = null;
 let backendManager = null;
+let canvasViewManager = null;
 let allowedOrigin = null;
 
 app.setName('ZOIKit');
@@ -227,6 +229,12 @@ function createMainWindow() {
   });
 
   win.on('closed', () => {
+    try {
+      canvasViewManager?.destroy();
+    } catch (error) {
+      console.error('[canvas] destroy failed:', error);
+    }
+    canvasViewManager = null;
     if (mainWindow === win) mainWindow = null;
   });
 
@@ -335,6 +343,24 @@ async function bootstrap() {
     await shell.openExternal(url);
   });
 
+  // ---- M4.2 Canvas community WebContentsView bridge ----
+  canvasViewManager = new CanvasViewManager({ mainWindow: win });
+
+  ipcMain.handle('zoikit:canvas:show', async (_event, bounds, url) =>
+    canvasViewManager.show(bounds, url)
+  );
+  ipcMain.handle('zoikit:canvas:hide', async () => canvasViewManager.hide());
+  ipcMain.handle('zoikit:canvas:set-bounds', async (_event, bounds) => {
+    canvasViewManager.setBounds(bounds);
+    return canvasViewManager.getState();
+  });
+  ipcMain.handle('zoikit:canvas:navigate', async (_event, url) => canvasViewManager.navigate(url));
+  ipcMain.handle('zoikit:canvas:go-back', async () => canvasViewManager.goBack());
+  ipcMain.handle('zoikit:canvas:go-forward', async () => canvasViewManager.goForward());
+  ipcMain.handle('zoikit:canvas:reload', async () => canvasViewManager.reload());
+  ipcMain.handle('zoikit:canvas:home', async () => canvasViewManager.home());
+  ipcMain.handle('zoikit:canvas:get-state', async () => canvasViewManager.getState());
+
   const devUrl = (process.env.ZOIKIT_DEV_URL || '').trim();
   const targetUrl = devUrl || backendInfo.url;
   allowedOrigin = originOf(targetUrl);
@@ -398,6 +424,48 @@ async function bootstrap() {
       `ZOIKIT_SMOKE_OK backend=${backendInfo.url} managed=${backendInfo.managed} desktopApi=${hasApi}`
     );
     if (pageTitle) console.log(`ZOIKIT_SMOKE_TITLE ${pageTitle}`);
+
+    if (process.env.ZOIKIT_SMOKE_CANVAS === '1') {
+      try {
+        const canvasProbe = await win.webContents.executeJavaScript(
+          `(async () => {
+            const api = window.desktopApi?.canvas;
+            if (!api) return { ok: false, reason: 'desktopApi.canvas missing' };
+            const smokeUrl = 'data:text/html,<h1>CanvasSmoke</h1>';
+            const shown = await api.show({ x: 240, y: 120, width: 800, height: 500 }, smokeUrl);
+            const hidden = await api.hide();
+            const state = await api.getState();
+            return {
+              ok: true,
+              shown,
+              hidden,
+              state,
+              keptAlive: Boolean(state && state.attached === true && state.visible === false),
+            };
+          })()`,
+          true
+        );
+        const shown = canvasProbe?.shown || null;
+        const hidden = canvasProbe?.hidden || null;
+        const keptAlive = canvasProbe?.keptAlive === true;
+        const passed =
+          canvasProbe?.ok === true &&
+          shown?.attached === true &&
+          shown?.visible === true &&
+          hidden?.attached === true &&
+          hidden?.visible === false &&
+          keptAlive;
+        console.log(
+          `ZOIKIT_SMOKE_CANVAS_OK attached=${shown?.attached} visibleAfterShow=${shown?.visible} visibleAfterHide=${hidden?.visible} keptAlive=${keptAlive} passed=${passed}`
+        );
+      } catch (error) {
+        console.error('[smoke] canvas probe failed:', error);
+        console.log(
+          'ZOIKIT_SMOKE_CANVAS_OK attached=false visibleAfterShow=false visibleAfterHide=false keptAlive=false passed=false'
+        );
+      }
+    }
+
     setTimeout(() => {
       app.quit();
     }, smokeMs);

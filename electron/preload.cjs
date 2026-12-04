@@ -6,4 +6,21 @@ contextBridge.exposeInMainWorld('desktopApi', Object.freeze({
   getAppInfo: () => ipcRenderer.invoke('zoikit:get-app-info'),
   getBackendUrl: () => ipcRenderer.invoke('zoikit:get-backend-url'),
   openExternal: (url) => ipcRenderer.invoke('zoikit:open-external', url),
+  canvas: Object.freeze({
+    show: (bounds, url) => ipcRenderer.invoke('zoikit:canvas:show', bounds, url),
+    hide: () => ipcRenderer.invoke('zoikit:canvas:hide'),
+    setBounds: (bounds) => ipcRenderer.invoke('zoikit:canvas:set-bounds', bounds),
+    navigate: (url) => ipcRenderer.invoke('zoikit:canvas:navigate', url),
+    goBack: () => ipcRenderer.invoke('zoikit:canvas:go-back'),
+    goForward: () => ipcRenderer.invoke('zoikit:canvas:go-forward'),
+    reload: () => ipcRenderer.invoke('zoikit:canvas:reload'),
+    home: () => ipcRenderer.invoke('zoikit:canvas:home'),
+    getState: () => ipcRenderer.invoke('zoikit:canvas:get-state'),
+    onStateChange: (listener) => {
+      if (typeof listener !== 'function') return () => {};
+      const handler = (_event, state) => listener(state);
+      ipcRenderer.on('zoikit:canvas:state', handler);
+      return () => ipcRenderer.removeListener('zoikit:canvas:state', handler);
+    },
+  }),
 }));

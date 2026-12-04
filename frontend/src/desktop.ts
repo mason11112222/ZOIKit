@@ -16,6 +16,45 @@ export interface DesktopAppInfo {
   backendManaged: boolean;
 }
 
+/** 内置 Canvas `WebContentsView` 在窗口内容坐标系中的位置与尺寸（CSS 像素，整数）。 */
+export interface CanvasViewBounds {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/** 内置 Canvas `WebContentsView` 的当前状态（由主进程推送）。 */
+export interface CanvasViewState {
+  attached: boolean;
+  visible: boolean;
+  url: string;
+  title: string;
+  loading: boolean;
+  canGoBack: boolean;
+  canGoForward: boolean;
+  error: string | null;
+}
+
+/**
+ * 内置 Canvas 视图控制 API，与 `electron/preload.cjs` 的 `zoikit:canvas:*` 通道一一对应。
+ *
+ * 视图采用保活策略：`hide()` 仅从窗口移除而不销毁，再次 `show(bounds)` 可保留
+ * 登录态与页面滚动位置。
+ */
+export interface DesktopCanvasApi {
+  show: (bounds: CanvasViewBounds, url?: string) => Promise<CanvasViewState>;
+  hide: () => Promise<CanvasViewState>;
+  setBounds: (bounds: CanvasViewBounds) => Promise<void>;
+  navigate: (url: string) => Promise<CanvasViewState>;
+  goBack: () => Promise<CanvasViewState>;
+  goForward: () => Promise<CanvasViewState>;
+  reload: () => Promise<CanvasViewState>;
+  home: () => Promise<CanvasViewState>;
+  getState: () => Promise<CanvasViewState>;
+  onStateChange: (listener: (state: CanvasViewState) => void) => () => void;
+}
+
 /** 桌面端通过 contextBridge 暴露的最小化 IPC API。 */
 export interface DesktopApi {
   readonly isDesktop: true;
@@ -23,6 +62,8 @@ export interface DesktopApi {
   getAppInfo: () => Promise<DesktopAppInfo>;
   getBackendUrl: () => Promise<string>;
   openExternal: (url: string) => Promise<void>;
+  /** 内置 Canvas 视图桥；旧版 preload 可能未注入，调用处需安全判空。 */
+  readonly canvas?: DesktopCanvasApi;
 }
 
 declare global {

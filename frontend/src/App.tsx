@@ -5,6 +5,7 @@ import { ConfirmDialog } from './components/ConfirmDialog';
 import { Sidebar } from './components/Sidebar';
 import { ToastIcon } from './components/StatusBadge';
 import { TopBar } from './components/TopBar';
+import { getDesktopApi } from './desktop';
 import { BackupRepairPage } from './pages/BackupRepairPage';
 import { CanvasCommunityPage } from './pages/CanvasCommunityPage';
 import { CanvasPresetsPage } from './pages/CanvasPresetsPage';
@@ -70,6 +71,9 @@ export function App() {
 
   const [launchModalOpen, setLaunchModalOpen] = useState(false);
   const [pendingGuard, setPendingGuard] = useState<PendingGuard | null>(null);
+
+  // 全局浮层遮挡状态：任意全局确认弹窗开启时，原生 WebContentsView 必须让位给前端 UI
+  const hasGlobalOverlay = launchModalOpen || pendingGuard !== null;
 
   const notify = useCallback((message: string, tone: ToastState['tone'] = 'info') => {
     setToast({ message, tone });
@@ -176,6 +180,16 @@ export function App() {
     }, 3000);
     return () => window.clearInterval(timer);
   }, [watcherStatus?.running, refreshAll, notify]);
+
+  // 切离 Canvas 社区页或打开任意全局确认弹窗时，立即隐藏原生 WebContentsView（保活不销毁）
+  useEffect(() => {
+    if (activeTab !== 'canvas-community' || hasGlobalOverlay) {
+      const canvasApi = getDesktopApi()?.canvas;
+      if (canvasApi) {
+        void canvasApi.hide().catch(() => {});
+      }
+    }
+  }, [activeTab, hasGlobalOverlay]);
 
   // 高风险写盘保护包装器
   const runGuardedWrite = useCallback(
@@ -706,7 +720,10 @@ export function App() {
     };
   }, [snapshot, profiles.length]);
 
-  const isSplitPaneTab = activeTab === 'curseforge' || activeTab === 'canvas-presets';
+  const isSplitPaneTab =
+    activeTab === 'curseforge' ||
+    activeTab === 'canvas-presets' ||
+    (activeTab === 'canvas-community' && Boolean(getDesktopApi()?.canvas));
 
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-[#FAFAFA] text-zinc-900">
@@ -783,6 +800,7 @@ export function App() {
               {activeTab === 'canvas-community' && (
                 <CanvasCommunityPage
                   presetsCount={snapshot.health.total_presets}
+                  overlayBlocked={hasGlobalOverlay}
                   onNavigate={setActiveTab}
                 />
               )}

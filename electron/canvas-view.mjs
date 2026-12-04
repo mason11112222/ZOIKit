@@ -1,0 +1,360 @@
+/**
+ * ZOIKit Electron desktop shell — M4.2 Canvas community view.
+ *
+ * Embeds https://canvas.playinzoi.com in a native `WebContentsView` layered above the
+ * React renderer, using a persistent session ('persist:inzoi-web') so the Canvas login
+ * survives app restarts. OAuth / Steam / CurseForge style popups are allowed to open as
+ * child windows sharing the same session; anything else is handed to the system browser.
+ *
+ * The view is NEVER destroyed on hide() — it stays attached and only toggles visibility so
+ * login sessions, scroll position and in-page JS state survive tab switching.
+ */
+import { WebContentsView, session, shell } from 'electron';
+
+export const CANVAS_HOME_URL = 'https://canvas.playinzoi.com';
+export const CANVAS_PARTITION = 'persist:inzoi-web';
+export const STATE_CHANNEL = 'zoikit:canvas:state';
+
+/** Hosts (or suffixes) whose popups must stay inside an Electron window for OAuth/SSO to work. */
+const AUTH_OR_INZOI_HOST_SUFFIXES = [
+  'playinzoi.com',
+  'krafton.com',
+  'accounts.google.com',
+  'steamcommunity.com',
+  'steampowered.com',
+  'store.steampowered.com',
+  'curseforge.com',
+  'overwolf.com',
+  'appleid.apple.com',
+  'login.microsoftonline.com',
+  'login.live.com',
+  'discord.com',
+  'epicgames.com',
+  'twitch.tv',
+];
+
+/** Pathname fragments that indicate a login / OAuth flow even on an otherwise external host. */
+const AUTH_PATH_FRAGMENTS = ['login', 'signin', 'oauth', 'auth'];
+
+function hostMatchesSuffix(hostname, suffix) {
+  return hostname === suffix || hostname.endsWith(`.${suffix}`);
+}
+
+/**
+ * Strip Electron / app tokens from the Chromium user agent so sites treat us as plain desktop Chrome.
+ */
+export function buildCleanUserAgent(rawUa) {
+  const base = typeof rawUa === 'string' && rawUa.trim() ? rawUa : '';
+  if (!base) return '';
+  return base
+    .replace(/\s*Electron\/[^\s]+/gi, '')
+    .replace(/\s*ZOIKit\/[^\s]+/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function normalizeBounds(bounds) {
+  return {
+    x: Math.max(0, Math.round(Number(bounds?.x) || 0)),
+    y: Math.max(0, Math.round(Number(bounds?.y) || 0)),
+    width: Math.max(0, Math.round(Number(bounds?.width) || 0)),
+    height: Math.max(0, Math.round(Number(bounds?.height) || 0)),
+  };
+}
+
+export function isHttpUrl(rawUrl) {
+  try {
+    const parsed = new URL(rawUrl);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+function isLoadableUrl(rawUrl) {
+  try {
+    const parsed = new URL(rawUrl);
+    return (
+      parsed.protocol === 'http:' ||
+      parsed.protocol === 'https:' ||
+      parsed.protocol === 'about:' ||
+      parsed.protocol === 'data:'
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function isAuthOrInzoiPopup(rawUrl) {
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return false;
+  }
+  const hostname = (parsed.hostname || '').toLowerCase();
+  const pathname = (parsed.pathname || '').toLowerCase();
+  if (hostname) {
+    for (const suffix of AUTH_OR_INZOI_HOST_SUFFIXES) {
+      if (hostMatchesSuffix(hostname, suffix)) return true;
+    }
+  }
+  for (const fragment of AUTH_PATH_FRAGMENTS) {
+    if (pathname.includes(fragment)) return true;
+  }
+  return false;
+}
+
+export class CanvasViewManager {
+  constructor({ mainWindow, logger = console } = {}) {
+    this.mainWindow = mainWindow;
+    this.logger = logger;
+    this.view = null;
+    this.attached = false;
+    this.visible = false;
+    this.loading = false;
+    this.error = null;
+    this.lastBounds = { x: 0, y: 0, width: 0, height: 0 };
+    this.cleanUa = '';
+    this.webSession = null;
+  }
+
+  getState() {
+    const webContents = this.view?.webContents;
+    return {
+      attached: this.attached,
+      visible: this.visible,
+      url: webContents?.getURL() || '',
+      title: webContents?.getTitle() || '',
+      loading: this.loading,
+      canGoBack: Boolean(webContents?.navigationHistory?.canGoBack?.() ?? webContents?.canGoBack?.()),
+      canGoForward: Boolean(webContents?.navigationHistory?.canGoForward?.() ?? webContents?.canGoForward?.()),
+      error: this.error,
+    };
+  }
+
+  _emitState() {
+    try {
+      if (this.mainWindow && !this.mainWindow.isDestroyed()) {
+        this.mainWindow.webContents.send(STATE_CHANNEL, this.getState());
+      }
+    } catch (error) {
+      this.logger?.warn?.('[canvas] failed to emit state:', error?.message || error);
+    }
+  }
+
+  _ensureView() {
+    if (this.view) return this.view;
+
+    const webSession = session.fromPartition(CANVAS_PARTITION);
+    this.webSession = webSession;
+
+    // Override the session-level UA so every window / subframe of this partition reports Chrome.
+    const rawUa = webSession.getUserAgent();
+    this.cleanUa = buildCleanUserAgent(rawUa);
+    webSession.setUserAgent(this.cleanUa || rawUa);
+
+    const view = new WebContentsView({
+      webPreferences: {
+        session: webSession,
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+      },
+    });
+
+    view.setBackgroundColor('#FFFFFF');
+    view.webContents.setUserAgent(this.cleanUa || rawUa);
+
+    view.webContents.setWindowOpenHandler(({ url }) => {
+      if (!isHttpUrl(url)) return { action: 'deny' };
+      if (isAuthOrInzoiPopup(url)) {
+        return {
+          action: 'allow',
+          overrideBrowserWindowOptions: {
+            parent: this.mainWindow,
+            width: 520,
+            height: 700,
+            autoHideMenuBar: true,
+            frame: true,
+            webPreferences: {
+              session: webSession,
+              contextIsolation: true,
+              nodeIntegration: false,
+              sandbox: true,
+            },
+          },
+        };
+      }
+      shell.openExternal(url).catch(() => {});
+      return { action: 'deny' };
+    });
+
+    view.webContents.on('did-create-window', (childWin) => {
+      try {
+        childWin.setMenuBarVisibility(false);
+      } catch {}
+      try {
+        childWin.webContents.setUserAgent(this.cleanUa || rawUa);
+      } catch {}
+    });
+
+    view.webContents.on('did-start-loading', () => {
+      this.loading = true;
+      this.error = null;
+      this._emitState();
+    });
+    view.webContents.on('did-stop-loading', () => {
+      this.loading = false;
+      this._emitState();
+    });
+    view.webContents.on('did-navigate', () => {
+      this._emitState();
+    });
+    view.webContents.on('did-navigate-in-page', () => {
+      this._emitState();
+    });
+    view.webContents.on('page-title-updated', () => {
+      this._emitState();
+    });
+    view.webContents.on('did-fail-load', (event, errorCode, errorDescription, _validatedURL, isMainFrame) => {
+      // Never stomp a canvas that is still usable just because an iframe 404'd, and ignore
+      // ERR_ABORTED (-3) produced by rapid redirects or user-initiated cancellations.
+      if (!isMainFrame || errorCode === -3) return;
+      this.error = `页面加载失败 (${errorCode}): ${errorDescription}`;
+      this.loading = false;
+      this._emitState();
+    });
+
+    this.view = view;
+    view.setVisible(false);
+    this.visible = false;
+
+    try {
+      this.mainWindow.contentView.addChildView(view);
+      this.attached = true;
+    } catch (error) {
+      this.logger?.error?.('[canvas] addChildView failed:', error?.message || error);
+      this.attached = false;
+    }
+
+    return view;
+  }
+
+  async show(bounds, url) {
+    const view = this._ensureView();
+
+    this.lastBounds = normalizeBounds(bounds);
+    view.setBounds(this.lastBounds);
+
+    const currentUrl = view.webContents.getURL();
+    const requested = typeof url === 'string' ? url.trim() : '';
+    if (requested && isLoadableUrl(requested) && requested !== currentUrl) {
+      view.webContents.loadURL(requested).catch((error) => {
+        this.logger?.warn?.('[canvas] loadURL failed:', requested, error?.message || error);
+      });
+    } else if (!currentUrl && !requested) {
+      view.webContents.loadURL(CANVAS_HOME_URL).catch((error) => {
+        this.logger?.warn?.('[canvas] loadURL failed:', CANVAS_HOME_URL, error?.message || error);
+      });
+    }
+
+    view.setVisible(true);
+    this.visible = true;
+    this._emitState();
+    return this.getState();
+  }
+
+  hide() {
+    // Do NOT destroy the view: keeping it alive preserves the persistent login session and page state.
+    if (this.view) {
+      this.view.setVisible(false);
+    }
+    this.visible = false;
+    this._emitState();
+    return this.getState();
+  }
+
+  setBounds(bounds) {
+    this.lastBounds = normalizeBounds(bounds);
+    if (this.view) {
+      this.view.setBounds(this.lastBounds);
+    }
+  }
+
+  async navigate(url) {
+    if (typeof url !== 'string' || !isLoadableUrl(url)) {
+      throw new Error('仅允许访问 http:、https:、about: 或 data: 地址。');
+    }
+    const view = this._ensureView();
+    view.webContents.loadURL(url).catch((error) => {
+      this.logger?.warn?.('[canvas] loadURL failed:', url, error?.message || error);
+    });
+    return this.getState();
+  }
+
+  goBack() {
+    const webContents = this.view?.webContents;
+    const history = webContents?.navigationHistory;
+    try {
+      if (history && typeof history.canGoBack === 'function' && history.canGoBack()) {
+        history.goBack();
+      } else if (typeof webContents?.canGoBack === 'function' && webContents.canGoBack()) {
+        webContents.goBack();
+      }
+    } catch (error) {
+      this.logger?.warn?.('[canvas] goBack failed:', error?.message || error);
+    }
+    return this.getState();
+  }
+
+  goForward() {
+    const webContents = this.view?.webContents;
+    const history = webContents?.navigationHistory;
+    try {
+      if (history && typeof history.canGoForward === 'function' && history.canGoForward()) {
+        history.goForward();
+      } else if (typeof webContents?.canGoForward === 'function' && webContents.canGoForward()) {
+        webContents.goForward();
+      }
+    } catch (error) {
+      this.logger?.warn?.('[canvas] goForward failed:', error?.message || error);
+    }
+    return this.getState();
+  }
+
+  reload() {
+    try {
+      this.view?.webContents?.reload();
+    } catch (error) {
+      this.logger?.warn?.('[canvas] reload failed:', error?.message || error);
+    }
+    return this.getState();
+  }
+
+  home() {
+    try {
+      this.view?.webContents?.loadURL(CANVAS_HOME_URL).catch((error) => {
+        this.logger?.warn?.('[canvas] loadURL failed:', CANVAS_HOME_URL, error?.message || error);
+      });
+    } catch (error) {
+      this.logger?.warn?.('[canvas] home failed:', error?.message || error);
+    }
+    return this.getState();
+  }
+
+  destroy() {
+    // Only called when the main window is closing — the view cannot outlive its parent.
+    if (this.view) {
+      try {
+        this.mainWindow?.contentView?.removeChildView(this.view);
+      } catch {}
+      try {
+        this.view.webContents.close();
+      } catch {}
+      this.view = null;
+      this.attached = false;
+      this.visible = false;
+    }
+  }
+}
