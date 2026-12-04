@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ArchiveRestore, ExternalLink, FolderCheck, RefreshCw, Search, ShieldAlert, X } from 'lucide-react';
-import { ModPresenceBadge } from '../components/StatusBadge';
+import { CompatStatusBadge, ModPresenceBadge } from '../components/StatusBadge';
 import type { SaveModEntry, SaveRecord, ScanSnapshot } from '../types';
 
 type PresenceFilter = 'all' | 'missing' | 'ready' | 'risk';
@@ -338,7 +338,7 @@ export default function SaveInspectorPage({
           </div>
         ) : (
           <div className="max-h-[calc(100dvh-22rem)] min-h-64 overflow-auto">
-            <table className="w-full min-w-[880px] border-collapse text-left text-sm">
+            <table className="w-full min-w-[740px] border-collapse text-left text-sm">
               <thead className="sticky top-0 z-10 bg-[#20232A] text-[11px] font-medium text-[#949BA8]">
                 <tr>
                   <th scope="col" className="px-4 py-2.5">Mod 名称</th>
@@ -395,7 +395,14 @@ export default function SaveInspectorPage({
                         {mod.version || '—'}
                       </td>
                       <td className="px-4 py-2.5">
-                        <ModPresenceBadge presence={mod.presence} />
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <ModPresenceBadge presence={mod.presence} />
+                          <CompatStatusBadge
+                            status={mod.compat_status}
+                            validatedGameVersion={mod.validated_game_version}
+                            validationError={mod.validation_error}
+                          />
+                        </div>
                       </td>
                       <td className="px-4 py-2.5 text-xs text-[#ECEEF2] tabular-nums">
                         {mod.load_order}

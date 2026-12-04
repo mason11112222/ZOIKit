@@ -1,4 +1,4 @@
-import type { ModPresence, PresetHealth } from '../types';
+import type { CompatStatus, ModPresence, PresetHealth } from '../types';
 
 export interface BadgeTone {
   label: string;
@@ -110,4 +110,42 @@ export function PresetHealthBadge({
   const tone = HEALTH_MAP[health] ?? UNKNOWN_TONE;
   const label = health === 'missing_mods' ? `缺 ${missingCount ?? ''} 个 Mod` : tone.label;
   return <Tag tone={{ ...tone, label }} />;
+}
+
+const COMPAT_MAP: Record<Exclude<CompatStatus, 'ok' | 'unknown'>, BadgeTone> = {
+  game_mismatch: {
+    label: '版本不匹配',
+    className: 'border-[#E5A93B]/30 bg-[#E5A93B]/10 text-[#E5A93B]',
+    dotClassName: 'bg-[#E5A93B]',
+  },
+  validation_error: {
+    label: '校验异常',
+    className: 'border-[#E05A5A]/30 bg-[#E05A5A]/10 text-[#E05A5A]',
+    dotClassName: 'bg-[#E05A5A]',
+  },
+};
+
+export function CompatStatusBadge({
+  status,
+  validatedGameVersion,
+  validationError,
+}: {
+  status: CompatStatus;
+  validatedGameVersion?: string;
+  validationError?: string;
+}) {
+  if (status !== 'game_mismatch' && status !== 'validation_error') return null;
+  const tone = COMPAT_MAP[status];
+  const title =
+    status === 'game_mismatch'
+      ? validatedGameVersion
+        ? `验证于游戏版本 ${validatedGameVersion}`
+        : '与当前游戏版本不一致'
+      : validationError || 'modstate.json 报告校验错误';
+  return (
+    <span className={`${BASE_CLASS} ${tone.className}`} title={title}>
+      <span className={`size-1.5 rounded-full ${tone.dotClassName}`} />
+      <span>{tone.label}</span>
+    </span>
+  );
 }

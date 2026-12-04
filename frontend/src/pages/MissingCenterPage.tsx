@@ -1,14 +1,20 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { DragEvent as ReactDragEvent } from 'react';
 import {
+  AlertCircle,
   ArchiveRestore,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   ClipboardCheck,
   ClipboardCopy,
+  Download,
   ExternalLink,
   FileUp,
   KeyRound,
   Loader2,
   RefreshCw,
+  ScanLine,
   Search,
   ShieldCheck,
   Upload,
@@ -16,15 +22,30 @@ import {
   X,
 } from 'lucide-react';
 import { ModPresenceBadge } from '../components/StatusBadge';
-import type { ModRecord, ScanSnapshot } from '../types';
+import type {
+  DownloadBatchStatus,
+  DownloadItemStatus,
+  DownloadStatusResponse,
+  DownloadTaskState,
+  ModRecord,
+  ScanSnapshot,
+  WatcherEvent,
+  WatcherStatus,
+} from '../types';
 
 type MissingFilter = 'all' | 'main' | 'presets';
 
 interface MissingCenterPageProps {
   snapshot: ScanSnapshot;
   busyAction: string | null;
+  watcherStatus: WatcherStatus | null;
+  downloadStatus: DownloadStatusResponse | null;
   onSyncCurseForge: (forceRefresh?: boolean) => Promise<void>;
   onUploadForMod: (file: File, ugcId: number | null, displayName: string) => Promise<void>;
+  onStartDownloads: (modIds?: number[]) => Promise<void>;
+  onToggleWatcher: (enabled: boolean) => Promise<void>;
+  onScanWatcherNow: () => Promise<void>;
+  onRegisterWatcherHint: (mod: ModRecord) => void;
 }
 
 const CARD = 'rounded-xl border border-white/10 bg-[#181A1F]';
@@ -41,6 +62,9 @@ const SECONDARY_BTN =
   'inline-flex h-8 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-white/10 bg-[#20232A] px-3 text-xs font-medium text-[#ECEEF2] transition hover:border-white/20 hover:bg-[#262A32] disabled:cursor-not-allowed disabled:opacity-50';
 const ICON_BTN =
   'inline-flex h-7 items-center justify-center gap-1 rounded-md border border-white/10 bg-[#20232A] px-2 text-[11px] font-medium text-[#949BA8] transition hover:border-white/20 hover:text-[#ECEEF2] disabled:cursor-not-allowed disabled:opacity-40';
+const PROGRESS_TRACK = 'h-1.5 w-full overflow-hidden rounded-full bg-white/10';
+const STATUS_PILL_BASE =
+  'inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-[10px] font-medium leading-4';
 
 const FILTERS: { value: MissingFilter; label: string }[] = [
   { value: 'all', label: '全部缺失' },
@@ -50,12 +74,34 @@ const FILTERS: { value: MissingFilter; label: string }[] = [
 
 const ACCEPTED_EXTENSIONS = ['.zip', '.pak'];
 
+const DOWNLOAD_ITEM_LABELS: Record<DownloadTaskState, string> = {
+  queued: '排队中',
+  downloading: '下载中',
+  ingesting: '入库中',
+  completed: '已完成',
+  failed: '失败',
+  skipped: '已跳过',
+};
+
+const DOWNLOAD_ITEM_PILLS: Record<DownloadTaskState, string> = {
+  queued: 'border-white/10 bg-white/5 text-[#949BA8]',
+  downloading: 'border-[#E86F51]/40 bg-[#E86F51]/10 text-[#E86F51]',
+  ingesting: 'border-[#8B7BF0]/40 bg-[#8B7BF0]/10 text-[#B4A9FF]',
+  completed: 'border-[#3FB984]/40 bg-[#3FB984]/10 text-[#3FB984]',
+  failed: 'border-[#E05A5A]/40 bg-[#E05A5A]/10 text-[#E05A5A]',
+  skipped: 'border-[#E5A93B]/40 bg-[#E5A93B]/10 text-[#E5A93B]',
+};
+
 function isMissing(mod: ModRecord): boolean {
   return mod.presence === 'missing' || mod.presence === 'vault_only';
 }
 
 function isPresetHotspot(mod: ModRecord): boolean {
   return mod.preset_ref_count > 1;
+}
+
+function isDirectDownloadable(mod: ModRecord): boolean {
+  return mod.ugc_id !== null && mod.allow_mod_distribution === true && Boolean(mod.download_url);
 }
 
 function compareMissing(a: ModRecord, b: ModRecord): number {
@@ -95,6 +141,43 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : '操作失败，请重试';
 }
 
+function eventStatusInfo(status: string): { label: string; pill: string } {
+  if (status === 'ingested') {
+    return { label: '已入库', pill: 'border-[#3FB984]/40 bg-[#3FB984]/10 text-[#3FB984]' };
+  }
+  if (status === 'ignored') {
+    return { label: '已跳过', pill: 'border-white/10 bg-white/5 text-[#949BA8]' };
+  }
+  if (status === 'error') {
+    return { label: '失败', pill: 'border-[#E05A5A]/40 bg-[#E05A5A]/10 text-[#E05A5A]' };
+  }
+  return { label: status, pill: 'border-white/10 bg-white/5 text-[#949BA8]' };
+}
+
+function eventNote(event: WatcherEvent): string {
+  if (event.message) return event.message;
+  return event.match_reason;
+}
+
+function formatTimestamp(value: string): string {
+  if (value.length === 0) return '';
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime())) return value;
+  return parsed.toLocaleString('zh-CN', { hour12: false });
+}
+
+function itemErrorText(status: DownloadTaskState, error: string | null): string {
+  if (error) return error;
+  if (status === 'failed') return '下载失败';
+  if (status === 'skipped') return '已跳过';
+  return '';
+}
+
+function progressPercent(batch: DownloadBatchStatus): number {
+  const settled = batch.completed + batch.failed + batch.skipped;
+  return (settled / Math.max(1, batch.total)) * 100;
+}
+
 function legacyCopy(text: string): boolean {
   try {
     const area = document.createElement('textarea');
@@ -124,6 +207,11 @@ async function copyText(text: string): Promise<boolean> {
 
 function ModThumb({ mod }: { mod: ModRecord }) {
   const [broken, setBroken] = useState(false);
+
+  useEffect(() => {
+    setBroken(false);
+  }, [mod.thumbnail_url]);
+
   const showImage = Boolean(mod.thumbnail_url) && !broken;
   return (
     <span className="flex size-12 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-white/10 bg-[#20232A]">
@@ -145,21 +233,263 @@ function ModThumb({ mod }: { mod: ModRecord }) {
   );
 }
 
+function WatcherPanel({
+  watcherStatus,
+  busy,
+  watcherBusy,
+  onToggleWatcher,
+  onScanWatcherNow,
+}: {
+  watcherStatus: WatcherStatus | null;
+  busy: boolean;
+  watcherBusy: boolean;
+  onToggleWatcher: (enabled: boolean) => Promise<void>;
+  onScanWatcherNow: () => Promise<void>;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const running = watcherStatus?.running === true;
+  const events = watcherStatus?.recent_events ?? [];
+  const hints = watcherStatus?.active_hints ?? [];
+
+  const runAction = async (action: () => Promise<void>) => {
+    setError(null);
+    try {
+      await action();
+    } catch (actionError) {
+      setError(errorText(actionError));
+    }
+  };
+
+  return (
+    <section className="rounded-xl border border-white/10 bg-[#181A1F] px-4 py-2.5">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+        <span
+          className={`inline-flex items-center gap-2 text-xs font-medium ${
+            running ? 'text-[#3FB984]' : 'text-[#949BA8]'
+          }`}
+        >
+          <span className="relative flex size-2 shrink-0">
+            {running ? (
+              <span className="absolute inline-flex size-full animate-ping rounded-full bg-[#3FB984] opacity-75" />
+            ) : null}
+            <span
+              className={`relative inline-flex size-2 rounded-full ${
+                running ? 'bg-[#3FB984]' : 'bg-[#5A606C]'
+              }`}
+            />
+          </span>
+          {running ? '监听 Downloads 目录中' : '下载目录监听未开启'}
+        </span>
+
+        <span
+          className="min-w-0 max-w-[18rem] truncate font-mono text-[11px] text-[#949BA8]"
+          title={watcherStatus?.downloads_dir ?? ''}
+        >
+          {watcherStatus?.downloads_dir || '未配置下载目录'}
+        </span>
+
+        <span className="text-[11px] text-[#949BA8] tabular-nums">{hints.length} 个待匹配</span>
+        <span className="text-[11px] text-[#3FB984] tabular-nums">
+          已自动入库 {watcherStatus?.ingested_count ?? 0}
+        </span>
+
+        <div className="ml-auto flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            role="switch"
+            aria-checked={running}
+            aria-label={running ? '关闭 Downloads 目录监听' : '开启 Downloads 目录监听'}
+            disabled={busy || watcherStatus === null}
+            onClick={() => void runAction(() => onToggleWatcher(!running))}
+            className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition disabled:cursor-not-allowed disabled:opacity-50 ${
+              running ? 'border-[#3FB984]/60 bg-[#3FB984]/30' : 'border-white/10 bg-[#20232A]'
+            }`}
+          >
+            <span
+              className={`inline-block size-3.5 rounded-full transition ${
+                running ? 'translate-x-[1.15rem] bg-[#3FB984]' : 'translate-x-0.5 bg-[#949BA8]'
+              }`}
+            />
+          </button>
+          <button
+            type="button"
+            onClick={() => void runAction(onScanWatcherNow)}
+            disabled={busy || watcherStatus === null}
+            className={`${ICON_BTN} h-7`}
+          >
+            {watcherBusy ? <Loader2 className="size-3 animate-spin" /> : <ScanLine className="size-3" />}
+            立即扫描
+          </button>
+          {events.length > 0 ? (
+            <button
+              type="button"
+              onClick={() => setExpanded((value) => !value)}
+              aria-expanded={expanded}
+              className={`${ICON_BTN} h-7`}
+            >
+              {expanded ? <ChevronDown className="size-3" /> : <ChevronRight className="size-3" />}
+              监听日志 <span className="tabular-nums opacity-70">{events.length}</span>
+            </button>
+          ) : null}
+        </div>
+      </div>
+
+      {error ? (
+        <p role="alert" className="mt-2 break-all text-[11px] text-[#E05A5A]">
+          监听操作失败：{error}
+        </p>
+      ) : null}
+
+      {expanded && events.length > 0 ? (
+        <ul className="mt-2 max-h-48 space-y-1 overflow-y-auto rounded-lg border border-white/10 bg-[#111215]/60 p-1.5">
+          {events.map((event) => {
+            const info = eventStatusInfo(event.status);
+            const note = eventNote(event);
+            return (
+              <li key={event.event_id} className="flex flex-wrap items-center gap-x-2 gap-y-1 px-1 py-0.5">
+                <span className={`${STATUS_PILL_BASE} ${info.pill}`}>{info.label}</span>
+                <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-[#ECEEF2]/85" title={event.filename}>
+                  {event.filename || event.display_name || '未知文件'}
+                </span>
+                {note ? (
+                  <span className="min-w-0 truncate text-[10px] text-[#949BA8]" title={note}>
+                    {note}
+                  </span>
+                ) : null}
+                <span className="shrink-0 font-mono text-[10px] text-[#949BA8]/70 tabular-nums">
+                  {formatTimestamp(event.timestamp)}
+                </span>
+              </li>
+            );
+          })}
+        </ul>
+      ) : null}
+    </section>
+  );
+}
+
+function DownloadItemRow({ item }: { item: DownloadItemStatus }) {
+  const label = DOWNLOAD_ITEM_LABELS[item.status] ?? item.status;
+  const pill = DOWNLOAD_ITEM_PILLS[item.status] ?? 'border-white/10 bg-white/5 text-[#949BA8]';
+  const problem = itemErrorText(item.status, item.error);
+  return (
+    <li className="flex flex-wrap items-center gap-x-2 gap-y-1 px-1 py-0.5">
+      <span className={`${STATUS_PILL_BASE} ${pill}`}>
+        {item.status === 'downloading' || item.status === 'ingesting' ? (
+          <Loader2 className="mr-1 size-2.5 animate-spin" />
+        ) : null}
+        {label}
+      </span>
+      <span className="min-w-0 flex-1 truncate text-[11px] text-[#ECEEF2]/85" title={item.name}>
+        {item.name || `UGC ${item.ugc_id}`}
+      </span>
+      {problem ? (
+        <span
+          className={`min-w-0 truncate text-[10px] ${
+            item.status === 'failed' ? 'text-[#E05A5A]' : 'text-[#E5A93B]'
+          }`}
+          title={problem}
+        >
+          {problem}
+        </span>
+      ) : null}
+    </li>
+  );
+}
+
+function DownloadProgressCard({ batch }: { batch: DownloadBatchStatus }) {
+  const [expanded, setExpanded] = useState(true);
+  const percent = progressPercent(batch);
+  const running = batch.running;
+
+  return (
+    <section className={`${CARD} space-y-2 px-4 py-3`}>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+        <span
+          className={`inline-flex items-center gap-1.5 text-xs font-medium ${
+            running ? 'text-[#E86F51]' : 'text-[#3FB984]'
+          }`}
+        >
+          {running ? <Loader2 className="size-3.5 animate-spin" /> : <CheckCircle2 className="size-3.5" />}
+          {running ? '多线程下载中' : '下载批次已结束'}
+        </span>
+        <span className="text-[11px] text-[#ECEEF2] tabular-nums">
+          已完成 {batch.completed} / {batch.total}
+        </span>
+        {batch.failed > 0 ? (
+          <span className="text-[11px] text-[#E05A5A] tabular-nums">失败 {batch.failed}</span>
+        ) : null}
+        {batch.skipped > 0 ? (
+          <span className="text-[11px] text-[#E5A93B] tabular-nums">跳过 {batch.skipped}</span>
+        ) : null}
+        <span className="ml-auto text-[10px] text-[#949BA8] tabular-nums">{Math.round(percent)}%</span>
+        {batch.items.length > 0 ? (
+          <button
+            type="button"
+            onClick={() => setExpanded((value) => !value)}
+            aria-expanded={expanded}
+            className={`${ICON_BTN} h-6`}
+          >
+            {expanded ? <ChevronDown className="size-3" /> : <ChevronRight className="size-3" />}
+            明细
+          </button>
+        ) : null}
+      </div>
+
+      <div
+        className={PROGRESS_TRACK}
+        role="progressbar"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={Math.round(percent)}
+      >
+        <div
+          className={`h-full rounded-full transition-all ${running ? 'bg-[#E86F51]' : 'bg-[#3FB984]'}`}
+          style={{ width: `${Math.min(100, Math.max(0, percent))}%` }}
+        />
+      </div>
+
+      {expanded && batch.items.length > 0 ? (
+        <ul className="max-h-48 space-y-0.5 overflow-y-auto rounded-lg border border-white/10 bg-[#111215]/60 p-1.5">
+          {batch.items.map((item) => (
+            <DownloadItemRow key={`${batch.batch_id}-${item.ugc_id}`} item={item} />
+          ))}
+        </ul>
+      ) : null}
+    </section>
+  );
+}
+
 interface MissingRowProps {
   mod: ModRecord;
   busy: boolean;
   syncing: boolean;
+  downloading: boolean;
   onUpload: (file: File) => Promise<void>;
+  onDirectDownload: () => Promise<void>;
+  onRegisterWatcherHint: (mod: ModRecord) => void;
 }
 
-function MissingRow({ mod, busy, syncing, onUpload }: MissingRowProps) {
+function MissingRow({
+  mod,
+  busy,
+  syncing,
+  downloading,
+  onUpload,
+  onDirectDownload,
+  onRegisterWatcherHint,
+}: MissingRowProps) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
+  const [startingDownload, setStartingDownload] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [copied, setCopied] = useState(false);
   const [notice, setNotice] = useState<{ kind: 'error' | 'info'; text: string } | null>(null);
   const dragDepth = useRef(0);
   const disabled = busy || syncing || uploading;
+  const directDownloadable = isDirectDownloadable(mod);
 
   useEffect(() => {
     if (!copied) return;
@@ -198,6 +528,18 @@ function MissingRow({ mod, busy, syncing, onUpload }: MissingRowProps) {
       setNotice({ kind: 'error', text: errorText(error) });
     } finally {
       setUploading(false);
+    }
+  };
+
+  const handleDirectDownload = async () => {
+    setNotice(null);
+    setStartingDownload(true);
+    try {
+      await onDirectDownload();
+    } catch (error) {
+      setNotice({ kind: 'error', text: errorText(error) });
+    } finally {
+      setStartingDownload(false);
     }
   };
 
@@ -270,6 +612,14 @@ function MissingRow({ mod, busy, syncing, onUpload }: MissingRowProps) {
                 被 {mod.preset_ref_count} 个预设引用
               </span>
             ) : null}
+            {mod.allow_mod_distribution === false ? (
+              <span
+                className="shrink-0 rounded-full border border-[#E5A93B]/20 bg-white/5 px-2 py-0.5 text-[11px] font-medium leading-4 text-[#949BA8]"
+                title="作者未开放直链分发，需在 CurseForge 网页手动下载"
+              >
+                需网页下载
+              </span>
+            ) : null}
           </div>
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[#949BA8]">
             <span className="inline-flex min-w-0 items-center gap-1">
@@ -304,6 +654,7 @@ function MissingRow({ mod, busy, syncing, onUpload }: MissingRowProps) {
             href={mod.cf_url}
             target="_blank"
             rel="noreferrer"
+            onClick={() => onRegisterWatcherHint(mod)}
             className={`${SECONDARY_BTN} h-7 px-2 text-[11px] text-[#ECEEF2] no-underline`}
           >
             <ExternalLink className="size-3" />
@@ -318,6 +669,18 @@ function MissingRow({ mod, busy, syncing, onUpload }: MissingRowProps) {
             打开 CurseForge
           </span>
         )}
+        {directDownloadable ? (
+          <button
+            type="button"
+            onClick={() => void handleDirectDownload()}
+            disabled={disabled || downloading || startingDownload}
+            title={downloading ? '下载批次进行中，请稍候' : '通过 CurseForge 直链下载并自动入库'}
+            className={`${SECONDARY_BTN} h-7 px-2 text-[11px]`}
+          >
+            {startingDownload ? <Loader2 className="size-3 animate-spin" /> : <Download className="size-3" />}
+            直链下载
+          </button>
+        ) : null}
         <button
           type="button"
           onClick={() => void handleCopied()}
@@ -353,19 +716,32 @@ function MissingRow({ mod, busy, syncing, onUpload }: MissingRowProps) {
 export default function MissingCenterPage({
   snapshot,
   busyAction,
+  watcherStatus,
+  downloadStatus,
   onSyncCurseForge,
   onUploadForMod,
+  onStartDownloads,
+  onToggleWatcher,
+  onScanWatcherNow,
+  onRegisterWatcherHint,
 }: MissingCenterPageProps) {
   const [filter, setFilter] = useState<MissingFilter>('all');
   const [query, setQuery] = useState('');
   const [syncError, setSyncError] = useState<string | null>(null);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
 
   const syncing = busyAction === 'sync-curseforge';
+  const watcherBusy = busyAction === 'scan-watcher' || busyAction === 'toggle-watcher';
   const busy = busyAction !== null;
 
   const missingMods = useMemo(
     () => snapshot.mods.filter(isMissing).sort(compareMissing),
     [snapshot.mods],
+  );
+
+  const downloadableMissing = useMemo(
+    () => missingMods.filter(isDirectDownloadable),
+    [missingMods],
   );
 
   const counts = useMemo(
@@ -385,6 +761,9 @@ export default function MissingCenterPage({
     [missingMods, filter, query],
   );
 
+  const batchRunning = downloadStatus?.running === true || downloadStatus?.batch?.running === true;
+  const downloadLocked = downloadableMissing.length === 0 || busy || batchRunning;
+
   const handleSync = async (forceRefresh: boolean) => {
     setSyncError(null);
     try {
@@ -394,12 +773,34 @@ export default function MissingCenterPage({
     }
   };
 
+  const handleStartDownloads = async () => {
+    setDownloadError(null);
+    try {
+      await onStartDownloads();
+    } catch (error) {
+      setDownloadError(errorText(error));
+    }
+  };
+
   const handleUpload = (mod: ModRecord) => async (file: File) => {
     await onUploadForMod(file, mod.ugc_id, mod.name);
   };
 
+  const handleDirectDownload = (mod: ModRecord) => async () => {
+    if (mod.ugc_id === null) return;
+    await onStartDownloads([mod.ugc_id]);
+  };
+
   return (
     <div className="space-y-4">
+      <WatcherPanel
+        watcherStatus={watcherStatus}
+        busy={busy}
+        watcherBusy={watcherBusy}
+        onToggleWatcher={onToggleWatcher}
+        onScanWatcherNow={onScanWatcherNow}
+      />
+
       <section className={`${CARD} flex flex-col gap-3 px-4 py-3 lg:flex-row lg:items-center lg:justify-between`}>
         <div className="flex flex-wrap items-baseline gap-x-5 gap-y-1">
           <div className="flex items-baseline gap-2">
@@ -422,9 +823,29 @@ export default function MissingCenterPage({
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
+            onClick={() => void handleStartDownloads()}
+            disabled={downloadLocked}
+            title={
+              batchRunning
+                ? '已有下载批次进行中'
+                : downloadableMissing.length === 0
+                  ? '当前没有可直链下载的缺失 Mod'
+                  : '并发下载所有支持直链分发的缺失 Mod'
+            }
+            className={PRIMARY_BTN}
+          >
+            {batchRunning ? (
+              <Loader2 className="size-3.5 animate-spin" />
+            ) : (
+              <Download className="size-3.5" />
+            )}
+            一键多线程下载 ({downloadableMissing.length})
+          </button>
+          <button
+            type="button"
             onClick={() => void handleSync(false)}
             disabled={busy}
-            className={PRIMARY_BTN}
+            className={SECONDARY_BTN}
           >
             {syncing ? <RefreshCw className="size-3.5 animate-spin" /> : <RefreshCw className="size-3.5" />}
             同步 CurseForge 元数据
@@ -440,6 +861,18 @@ export default function MissingCenterPage({
           </button>
         </div>
       </section>
+
+      {downloadStatus?.batch ? <DownloadProgressCard batch={downloadStatus.batch} /> : null}
+
+      {downloadError ? (
+        <div
+          role="alert"
+          className="flex items-start gap-2 rounded-xl border border-[#E05A5A]/30 bg-[#E05A5A]/10 px-4 py-2.5 text-xs text-[#E05A5A]"
+        >
+          <AlertCircle className="mt-px size-3.5 shrink-0" />
+          <span className="break-all">下载启动失败：{downloadError}</span>
+        </div>
+      ) : null}
 
       {syncError ? (
         <div
@@ -540,7 +973,10 @@ export default function MissingCenterPage({
                 mod={mod}
                 busy={busy}
                 syncing={syncing}
+                downloading={batchRunning}
                 onUpload={handleUpload(mod)}
+                onDirectDownload={handleDirectDownload(mod)}
+                onRegisterWatcherHint={onRegisterWatcherHint}
               />
             ))}
           </ul>

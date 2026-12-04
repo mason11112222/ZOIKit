@@ -5,6 +5,7 @@ import {
   ChevronDown,
   ChevronRight,
   CloudUpload,
+  Eraser,
   FileArchive,
   FolderArchive,
   FolderOpen,
@@ -19,7 +20,8 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import type { ScanSnapshot, VaultItemRecord } from '../types';
+import { CompatStatusBadge } from '../components/StatusBadge';
+import type { OrphanCleanupResult, ScanSnapshot, VaultItemRecord } from '../types';
 
 type VaultFilter = 'all' | 'ingested' | 'orphan' | 'pending';
 
@@ -35,7 +37,10 @@ interface VaultPageProps {
     projectName: string,
     patch: { enabled?: boolean; load_order?: number },
   ) => Promise<void>;
+  onCleanupOrphans: () => Promise<OrphanCleanupResult>;
 }
+
+const CLEANUP_ACTION = 'cleanup-orphans';
 
 const CARD = 'rounded-xl border border-white/10 bg-[#181A1F]';
 const INPUT_CLASS =
@@ -207,18 +212,21 @@ function ToggleSwitch({
   );
 }
 
+type BannerTone = 'emerald' | 'rose' | 'review';
+
 function ReviewBanner({
   tone,
   text,
   action,
 }: {
-  tone: 'emerald' | 'rose';
+  tone: BannerTone;
   text: string;
   action?: { label: string; onClick: () => void };
 }) {
   const palette = {
     emerald: 'border-[#3FB984]/30 bg-[#3FB984]/10 text-[#3FB984]',
     rose: 'border-[#E05A5A]/30 bg-[#E05A5A]/10 text-[#E05A5A]',
+    review: 'border-[#5AB0E0]/30 bg-[#5AB0E0]/10 text-[#5AB0E0]',
   }[tone];
   return (
     <div
@@ -249,7 +257,7 @@ interface VaultRowProps {
     patch: { enabled?: boolean; load_order?: number },
   ) => Promise<void>;
   onError: (message: string) => void;
-  onReview: (tone: 'emerald' | 'rose', message: string) => void;
+  onReview: (tone: BannerTone, message: string) => void;
 }
 
 function VaultRow({
@@ -268,7 +276,12 @@ function VaultRow({
   const deleting = busyAction === deleteAction;
   const savingState = busyAction === stateAction;
   const rowBusy =
-    deploying || deleting || savingState || busyAction === 'restore' || busyAction === 'rescue';
+    deploying ||
+    deleting ||
+    savingState ||
+    busyAction === 'restore' ||
+    busyAction === 'rescue' ||
+    busyAction === CLEANUP_ACTION;
 
   const [expanded, setExpanded] = useState(false);
   const [confirming, setConfirming] = useState(false);
@@ -309,7 +322,9 @@ function VaultRow({
       return;
     }
     setOrderDraft(String(parsed));
-    void onUpdateState(item.project_name, { load_order: parsed }).catch(() => undefined);
+    void onUpdateState(item.project_name, { load_order: parsed }).catch(() => {
+      setOrderDraft(String(item.load_order));
+    });
   };
 
   const handleToggle = (next: boolean) => {
@@ -372,16 +387,23 @@ function VaultRow({
       </td>
 
       <td className="px-4 py-3">
-        <span
-          className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2 py-0.5 text-[11px] font-medium leading-4 ${
-            item.deployed
-              ? 'border-[#3FB984]/30 bg-[#3FB984]/10 text-[#3FB984]'
-              : 'border-[#E5A93B]/30 bg-[#E5A93B]/10 text-[#E5A93B]'
-          }`}
-        >
-          <span className={`size-1.5 rounded-full ${item.deployed ? 'bg-[#3FB984]' : 'bg-[#E5A93B]'}`} />
-          {item.deployed ? 'Vault 已部署' : '待自愈恢复'}
-        </span>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span
+            className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2 py-0.5 text-[11px] font-medium leading-4 ${
+              item.deployed
+                ? 'border-[#3FB984]/30 bg-[#3FB984]/10 text-[#3FB984]'
+                : 'border-[#E5A93B]/30 bg-[#E5A93B]/10 text-[#E5A93B]'
+            }`}
+          >
+            <span className={`size-1.5 rounded-full ${item.deployed ? 'bg-[#3FB984]' : 'bg-[#E5A93B]'}`} />
+            {item.deployed ? 'Vault 已部署' : '待自愈恢复'}
+          </span>
+          <CompatStatusBadge
+            status={item.compat_status}
+            validatedGameVersion={item.validated_game_version}
+            validationError={item.validation_error}
+          />
+        </div>
         {item.deploy_path ? (
           <p
             className="mt-1 max-w-[14rem] truncate font-mono text-[10px] text-[#949BA8]/70"
@@ -530,6 +552,7 @@ export default function VaultPage({
   onDeployItem,
   onDeleteItem,
   onUpdateModState,
+  onCleanupOrphans,
 }: VaultPageProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const dragDepth = useRef(0);
@@ -539,10 +562,12 @@ export default function VaultPage({
   const [dragging, setDragging] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [review, setReview] = useState<{ tone: 'emerald' | 'rose'; message: string } | null>(null);
+  const [review, setReview] = useState<{ tone: BannerTone; message: string } | null>(null);
+  const [confirmingCleanup, setConfirmingCleanup] = useState(false);
 
   const restoring = busyAction === 'restore';
   const rescuing = busyAction === 'rescue';
+  const cleaning = busyAction === CLEANUP_ACTION;
   const busy = busyAction !== null || uploading;
 
   const items = useMemo(
@@ -568,6 +593,11 @@ export default function VaultPage({
     [items, filter, query],
   );
 
+  const orphanBytes = useMemo(
+    () => items.filter(isOrphan).reduce((sum, item) => sum + item.size_bytes, 0),
+    [items],
+  );
+
   const { health, paths } = snapshot;
 
   useEffect(() => {
@@ -575,6 +605,16 @@ export default function VaultPage({
     const timer = window.setTimeout(() => setReview(null), 8000);
     return () => window.clearTimeout(timer);
   }, [review]);
+
+  useEffect(() => {
+    if (counts.orphan === 0) setConfirmingCleanup(false);
+  }, [counts.orphan]);
+
+  useEffect(() => {
+    if (!confirmingCleanup) return;
+    const timer = window.setTimeout(() => setConfirmingCleanup(false), 6000);
+    return () => window.clearTimeout(timer);
+  }, [confirmingCleanup]);
 
   const parsedUgc = (() => {
     const trimmed = ugcDraft.trim();
@@ -666,6 +706,26 @@ export default function VaultPage({
     if (busy) return;
     setError(null);
     void onRescueManaged().catch((cause: unknown) => setError(`抢救 88849 失败：${errorText(cause)}`));
+  };
+
+  const handleCleanupOrphans = () => {
+    if (busy) return;
+    setConfirmingCleanup(false);
+    setError(null);
+    setReview(null);
+    void onCleanupOrphans()
+      .then((result: OrphanCleanupResult) => {
+        const parts = [
+          `已清理 ${result.removed_count} 个零引用孤儿，释放 ${formatSize(result.freed_bytes)}`,
+        ];
+        if (result.skipped_referenced.length > 0) {
+          parts.push(`跳过 ${result.skipped_referenced.length} 个仍被引用的条目`);
+        }
+        setReview({ tone: 'review', message: parts.join('；') });
+      })
+      .catch((cause: unknown) => {
+        setError(`批量清理孤儿失败：${errorText(cause)}`);
+      });
   };
 
   return (
@@ -783,6 +843,41 @@ export default function VaultPage({
             )}
             从 Mods\88849 抢救入库
           </button>
+          {counts.orphan > 0 ? (
+            confirmingCleanup ? (
+              <div className="flex flex-wrap items-center gap-2" role="group" aria-label="确认批量清理孤儿">
+                <button
+                  type="button"
+                  onClick={handleCleanupOrphans}
+                  disabled={busy}
+                  className="inline-flex h-8 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-[#E05A5A] px-3 text-xs font-medium text-white transition hover:bg-[#E05A5A]/85 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {cleaning ? <Loader2 className="size-3.5 animate-spin" /> : <Trash2 className="size-3.5" />}
+                  确认批量清理 {counts.orphan} 项
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmingCleanup(false)}
+                  className="inline-flex h-8 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-white/10 bg-[#20232A] px-3 text-xs font-medium text-[#ECEEF2] transition hover:border-white/20 hover:bg-[#262A32]"
+                >
+                  取消
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  if (busy) return;
+                  setConfirmingCleanup(true);
+                }}
+                disabled={busy}
+                className="inline-flex h-8 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-[#E05A5A]/40 bg-[#E05A5A]/10 px-3 text-xs font-medium text-[#E05A5A] transition hover:border-[#E05A5A]/60 hover:bg-[#E05A5A]/15 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <Eraser className="size-3.5" />
+                清理孤儿 Mod ({counts.orphan} · {formatSize(orphanBytes)})
+              </button>
+            )
+          ) : null}
         </div>
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-[#949BA8] tabular-nums">
           <span>

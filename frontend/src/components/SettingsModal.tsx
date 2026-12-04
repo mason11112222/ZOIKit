@@ -23,8 +23,10 @@ interface DraftState {
   cfcore_dir: string;
   paks_mods_dir: string;
   vault_dir: string;
+  downloads_dir: string;
   main_save_id: string;
   deploy_mode: DeployMode;
+  watcher_enabled: boolean;
   cf_api_key: string;
 }
 
@@ -33,8 +35,10 @@ const EMPTY_DRAFT: DraftState = {
   cfcore_dir: '',
   paks_mods_dir: '',
   vault_dir: '',
+  downloads_dir: '',
   main_save_id: '',
   deploy_mode: 'copy',
+  watcher_enabled: true,
   cf_api_key: '',
 };
 
@@ -44,8 +48,10 @@ function draftFromSettings(settings: SettingsPublic): DraftState {
     cfcore_dir: settings.cfcore_dir,
     paks_mods_dir: settings.paks_mods_dir,
     vault_dir: settings.vault_dir,
+    downloads_dir: settings.downloads_dir,
     main_save_id: settings.main_save_id,
     deploy_mode: settings.deploy_mode,
+    watcher_enabled: settings.watcher_enabled,
     cf_api_key: '',
   };
 }
@@ -58,10 +64,16 @@ function buildPatch(draft: DraftState, original: SettingsPublic): SettingsUpdate
     patch.paks_mods_dir = draft.paks_mods_dir.trim();
   }
   if (draft.vault_dir !== original.vault_dir) patch.vault_dir = draft.vault_dir.trim();
+  if (draft.downloads_dir !== original.downloads_dir) {
+    patch.downloads_dir = draft.downloads_dir.trim();
+  }
   if (draft.main_save_id !== original.main_save_id) {
     patch.main_save_id = draft.main_save_id.trim();
   }
   if (draft.deploy_mode !== original.deploy_mode) patch.deploy_mode = draft.deploy_mode;
+  if (draft.watcher_enabled !== original.watcher_enabled) {
+    patch.watcher_enabled = draft.watcher_enabled;
+  }
   if (draft.cf_api_key.trim().length > 0) patch.cf_api_key = draft.cf_api_key.trim();
   return patch;
 }
@@ -334,6 +346,26 @@ export function SettingsModal({ open, onClose, onSaved }: ModalProps) {
                       </p>
                     ) : null}
                   </Field>
+                  <Field
+                    label="Downloads 监听目录"
+                    hint={settings.resolved_downloads_dir ? '留空则使用默认路径' : undefined}
+                    htmlFor={fieldId('downloads-dir')}
+                  >
+                    <input
+                      id={fieldId('downloads-dir')}
+                      className={`${INPUT_CLASS} font-mono`}
+                      value={draft.downloads_dir}
+                      onChange={(event) => patch({ downloads_dir: event.target.value })}
+                      placeholder={settings.resolved_downloads_dir}
+                      spellCheck={false}
+                      autoComplete="off"
+                    />
+                    {settings.resolved_downloads_dir ? (
+                      <p className="truncate font-mono text-[11px] text-[#949BA8]">
+                        实际生效：{settings.resolved_downloads_dir}
+                      </p>
+                    ) : null}
+                  </Field>
                 </section>
 
                 <section className="space-y-4 rounded-xl border border-white/10 bg-[#20232A]/60 p-4">
@@ -384,6 +416,36 @@ export function SettingsModal({ open, onClose, onSaved }: ModalProps) {
                       })}
                     </div>
                   </fieldset>
+                  <div className="flex items-center justify-between gap-3 rounded-lg border border-white/10 bg-[#111215] px-3 py-2">
+                    <div className="min-w-0 space-y-0.5">
+                      <label
+                        htmlFor={fieldId('watcher-enabled')}
+                        className="block cursor-pointer text-xs font-medium text-[#ECEEF2]"
+                      >
+                        自动监听 Downloads 目录
+                      </label>
+                      <p className="text-[11px] text-[#949BA8]">下载完成自动识别并入库 Vault</p>
+                    </div>
+                    <button
+                      id={fieldId('watcher-enabled')}
+                      type="button"
+                      role="switch"
+                      aria-checked={draft.watcher_enabled}
+                      aria-label="自动监听 Downloads 目录"
+                      onClick={() => patch({ watcher_enabled: !draft.watcher_enabled })}
+                      className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition ${
+                        draft.watcher_enabled
+                          ? 'border-[#E86F51]/60 bg-[#E86F51]'
+                          : 'border-white/10 bg-[#20232A]'
+                      }`}
+                    >
+                      <span
+                        className={`inline-block size-3.5 rounded-full bg-white shadow transition ${
+                          draft.watcher_enabled ? 'translate-x-[18px]' : 'translate-x-0.5'
+                        }`}
+                      />
+                    </button>
+                  </div>
                 </section>
 
                 <section className="space-y-3 rounded-xl border border-white/10 bg-[#20232A]/60 p-4">

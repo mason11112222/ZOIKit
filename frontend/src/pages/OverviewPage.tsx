@@ -7,6 +7,7 @@ import {
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
+  TriangleAlert,
   Wrench,
 } from 'lucide-react';
 import type {
@@ -16,7 +17,7 @@ import type {
   ScanSnapshot,
 } from '../types';
 
-type TabId = 'overview' | 'saves' | 'gallery' | 'missing' | 'vault';
+type TabId = 'overview' | 'saves' | 'gallery' | 'missing' | 'vault' | 'profiles';
 
 interface OverviewPageProps {
   snapshot: ScanSnapshot;
@@ -33,6 +34,8 @@ const CARD = 'rounded-xl border border-white/10 bg-[#181A1F]';
 const ELEVATED = 'rounded-lg border border-white/10 bg-[#20232A]';
 const PRIMARY_BTN =
   'inline-flex h-8 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-[#E86F51] px-3 text-xs font-medium text-white transition hover:bg-[#D85E40] disabled:cursor-not-allowed disabled:opacity-50';
+const ALERT_BTN =
+  'inline-flex h-8 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-white/10 bg-[#20232A] px-3 text-xs font-medium text-[#ECEEF2] transition hover:border-white/20 hover:bg-[#262A32]';
 
 function ratio(part: number, total: number): number {
   if (total <= 0) return 0;
@@ -259,6 +262,25 @@ function PathsCard({
       </ul>
       <div className="mt-3 grid grid-cols-2 gap-2">
         <div className={`${ELEVATED} px-3 py-2`}>
+          <p className="text-[11px] text-[#949BA8]">游戏版本</p>
+          <p
+            className="truncate font-mono text-sm font-semibold text-[#ECEEF2] tabular-nums"
+            title={health.game_version || '未检测到'}
+          >
+            {health.game_version || '未检测到'}
+          </p>
+        </div>
+        <div className={`${ELEVATED} px-3 py-2`}>
+          <p className="text-[11px] text-[#949BA8]">零引用孤儿</p>
+          <p
+            className={`text-lg font-semibold tabular-nums ${
+              health.orphan_vault_count > 0 ? 'text-[#E5A93B]' : 'text-[#3FB984]'
+            }`}
+          >
+            {health.orphan_vault_count}
+          </p>
+        </div>
+        <div className={`${ELEVATED} px-3 py-2`}>
           <p className="text-[11px] text-[#949BA8]">缺失贴图</p>
           <p
             className={`text-lg font-semibold tabular-nums ${
@@ -336,7 +358,7 @@ export default function OverviewPage({
       highlight: false,
     },
     {
-      key: 'sync',
+      key: 'sync-curseforge',
       label: '同步 CurseForge 元数据',
       icon: <RefreshCw className="size-4" />,
       onClick: () => run(onSyncCurseForge),
@@ -429,6 +451,37 @@ export default function OverviewPage({
             {busyAction === 'rescue' ? <Spinner /> : <ShieldAlert className="size-3.5" />}
             抢救 88849 到 Vault
           </button>
+        </div>
+      ) : null}
+
+      {health.compat_warning_count > 0 ? (
+        <div
+          role="alert"
+          className="flex flex-col gap-3 rounded-xl border border-[#E5A93B]/40 bg-[#E5A93B]/10 px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
+        >
+          <div className="flex items-start gap-2.5">
+            <TriangleAlert className="mt-0.5 size-4 shrink-0 text-[#E5A93B]" />
+            <div className="space-y-0.5">
+              <p className="text-sm font-semibold text-[#E5A93B]">
+                检测到 <span className="tabular-nums">{health.compat_warning_count}</span> 个 Mod
+                存在版本兼容性告警
+              </p>
+              <p className="text-xs text-[#ECEEF2]/70">
+                当前游戏版本 {health.game_version || '未知'}
+                ，请检查这些 Mod 的兼容性，或切换到排障专用的配置集后再进游戏。
+              </p>
+            </div>
+          </div>
+          <div className="flex shrink-0 flex-wrap gap-2">
+            <button type="button" onClick={() => onNavigate('vault')} className={ALERT_BTN}>
+              <ArchiveRestore className="size-3.5" />
+              查看 Vault
+            </button>
+            <button type="button" onClick={() => onNavigate('profiles')} className={ALERT_BTN}>
+              <Wrench className="size-3.5" />
+              切换配置集
+            </button>
+          </div>
         </div>
       ) : null}
 

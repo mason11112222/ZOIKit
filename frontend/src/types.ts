@@ -11,16 +11,32 @@ export type DeployMode = 'copy' | 'junction';
 
 export type VaultItemKind = 'mod_dir' | 'pak';
 
+export type CompatStatus = 'ok' | 'game_mismatch' | 'validation_error' | 'unknown';
+
+export type DownloadTaskState =
+  | 'queued'
+  | 'downloading'
+  | 'ingesting'
+  | 'completed'
+  | 'failed'
+  | 'skipped';
+
+export type ProfileCreateMode = 'current' | 'main_save' | 'vanilla';
+
 export interface SettingsPublic {
   inzoi_docs: string;
   cfcore_dir: string;
   paks_mods_dir: string;
   vault_dir: string;
   resolved_vault_dir: string;
+  downloads_dir: string;
+  resolved_downloads_dir: string;
   deploy_mode: DeployMode;
   cf_api_key_configured: boolean;
   cf_api_key_masked: string;
   main_save_id: string;
+  active_profile_id: string;
+  watcher_enabled: boolean;
 }
 
 export interface SettingsUpdate {
@@ -28,9 +44,12 @@ export interface SettingsUpdate {
   cfcore_dir?: string;
   paks_mods_dir?: string;
   vault_dir?: string;
+  downloads_dir?: string;
   deploy_mode?: DeployMode;
   cf_api_key?: string;
   main_save_id?: string;
+  active_profile_id?: string;
+  watcher_enabled?: boolean;
 }
 
 export interface GhostLibraryEntry {
@@ -50,6 +69,9 @@ export interface SaveModEntry {
   enabled: boolean;
   load_order: number;
   cf_url: string | null;
+  compat_status: CompatStatus;
+  validated_game_version: string;
+  validation_error: string;
 }
 
 export interface SaveRecord {
@@ -102,6 +124,11 @@ export interface ModRecord {
   preset_ref_count: number;
   cf_dependencies: number[];
   cfcore_status: string | null;
+  download_url: string | null;
+  compat_status: CompatStatus;
+  validated_game_version: string;
+  validated_mod_version: string;
+  validation_error: string;
 }
 
 export interface VaultItemRecord {
@@ -119,6 +146,9 @@ export interface VaultItemRecord {
   size_bytes: number;
   save_refs: string[];
   preset_refs: string[];
+  compat_status: CompatStatus;
+  validated_game_version: string;
+  validation_error: string;
 }
 
 export interface PathsStatus {
@@ -149,6 +179,10 @@ export interface HealthSummary {
   ghost_library_entries: GhostLibraryEntry[];
   temp_remnants: string[];
   cf_api_key_configured: boolean;
+  game_version: string;
+  compat_warning_count: number;
+  orphan_vault_count: number;
+  direct_downloadable_missing_count: number;
 }
 
 export interface ScanSnapshot {
@@ -187,4 +221,112 @@ export interface CurseForgeSyncResult {
   used_fallback: number;
   api_key_configured: boolean;
   error: string | null;
+}
+
+export interface DownloadItemStatus {
+  ugc_id: number;
+  name: string;
+  status: DownloadTaskState;
+  filename: string;
+  bytes_downloaded: number;
+  total_bytes: number | null;
+  error: string | null;
+  vault_item_id: string | null;
+}
+
+export interface DownloadBatchStatus {
+  batch_id: string;
+  running: boolean;
+  total: number;
+  completed: number;
+  failed: number;
+  skipped: number;
+  started_at: string;
+  finished_at: string | null;
+  items: DownloadItemStatus[];
+}
+
+export interface DownloadStatusResponse {
+  running: boolean;
+  batch: DownloadBatchStatus | null;
+}
+
+export interface WatcherHintRequest {
+  ugc_id?: number | null;
+  display_name?: string;
+  filename?: string;
+  project_name?: string;
+}
+
+export interface WatcherHintRecord {
+  hint_id: string;
+  ugc_id: number | null;
+  display_name: string;
+  filename: string;
+  project_name: string;
+  created_at: string;
+  expires_at: string;
+}
+
+export interface WatcherEvent {
+  event_id: string;
+  timestamp: string;
+  filename: string;
+  status: 'ingested' | 'ignored' | 'error' | string;
+  ugc_id: number | null;
+  display_name: string;
+  project_name: string;
+  vault_item_id: string | null;
+  match_reason: string;
+  message: string;
+}
+
+export interface WatcherStatus {
+  running: boolean;
+  downloads_dir: string;
+  dir_exists: boolean;
+  poll_interval_sec: number;
+  active_hints: WatcherHintRecord[];
+  recent_events: WatcherEvent[];
+  ingested_count: number;
+}
+
+export interface ModProfileRecord {
+  profile_id: string;
+  name: string;
+  description: string;
+  game_version: string;
+  total_mods: number;
+  enabled_mods: number;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ProfileCreateRequest {
+  name: string;
+  description?: string;
+  mode?: ProfileCreateMode;
+}
+
+export interface ProfileApplyResult {
+  profile_id: string;
+  name: string;
+  applied_mods: number;
+  enabled_mods: number;
+  backup_path: string | null;
+}
+
+export interface OrphanCleanupRequest {
+  item_ids?: string[] | null;
+  undeploy?: boolean;
+  dry_run?: boolean;
+}
+
+export interface OrphanCleanupResult {
+  removed_count: number;
+  freed_bytes: number;
+  removed_items: string[];
+  skipped_referenced: string[];
+  dry_run: boolean;
 }

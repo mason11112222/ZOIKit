@@ -1,12 +1,22 @@
 import type {
   BackupRecord,
   CurseForgeSyncResult,
+  DownloadBatchStatus,
+  DownloadStatusResponse,
+  ModProfileRecord,
+  OrphanCleanupRequest,
+  OrphanCleanupResult,
+  ProfileApplyResult,
+  ProfileCreateRequest,
   RescueResult,
   RestoreResult,
   ScanSnapshot,
   SettingsPublic,
   SettingsUpdate,
   VaultItemRecord,
+  WatcherHintRecord,
+  WatcherHintRequest,
+  WatcherStatus,
 } from './types';
 
 const JSON_HEADERS: HeadersInit = { 'Content-Type': 'application/json' };
@@ -186,4 +196,70 @@ export function listBackups(): Promise<BackupRecord[]> {
 
 export function createModstateBackup(): Promise<BackupRecord> {
   return request<BackupRecord>('/api/backups/modstate', { method: 'POST' });
+}
+
+export function startDownloads(modIds?: number[], concurrency?: number): Promise<DownloadBatchStatus> {
+  return request<DownloadBatchStatus>('/api/downloads/start', {
+    method: 'POST',
+    ...jsonBody({ mod_ids: modIds ?? null, concurrency: concurrency ?? 4 }),
+  });
+}
+
+export function getDownloadStatus(): Promise<DownloadStatusResponse> {
+  return request<DownloadStatusResponse>('/api/downloads/status');
+}
+
+export function getWatcherStatus(): Promise<WatcherStatus> {
+  return request<WatcherStatus>('/api/watcher/status');
+}
+
+export function toggleWatcher(enabled: boolean): Promise<WatcherStatus> {
+  return request<WatcherStatus>('/api/watcher/toggle', { method: 'POST', ...jsonBody({ enabled }) });
+}
+
+export function scanWatcherNow(): Promise<WatcherStatus> {
+  return request<WatcherStatus>('/api/watcher/scan-now', { method: 'POST' });
+}
+
+export function addWatcherHint(hint: WatcherHintRequest): Promise<WatcherHintRecord> {
+  return request<WatcherHintRecord>('/api/watcher/hints', { method: 'POST', ...jsonBody(hint) });
+}
+
+export function deleteWatcherHint(hintId: string): Promise<{ deleted: boolean }> {
+  return request<{ deleted: boolean }>(`/api/watcher/hints/${encodeURIComponent(hintId)}`, {
+    method: 'DELETE',
+  });
+}
+
+export function listProfiles(): Promise<ModProfileRecord[]> {
+  return request<ModProfileRecord[]>('/api/profiles');
+}
+
+export function createProfile(req: ProfileCreateRequest): Promise<ModProfileRecord> {
+  return request<ModProfileRecord>('/api/profiles', { method: 'POST', ...jsonBody(req) });
+}
+
+export function captureProfile(profileId: string): Promise<ModProfileRecord> {
+  return request<ModProfileRecord>(`/api/profiles/${encodeURIComponent(profileId)}/capture`, {
+    method: 'PUT',
+  });
+}
+
+export function applyProfile(profileId: string): Promise<ProfileApplyResult> {
+  return request<ProfileApplyResult>(`/api/profiles/${encodeURIComponent(profileId)}/apply`, {
+    method: 'POST',
+  });
+}
+
+export function deleteProfile(profileId: string): Promise<{ deleted: boolean }> {
+  return request<{ deleted: boolean }>(`/api/profiles/${encodeURIComponent(profileId)}`, {
+    method: 'DELETE',
+  });
+}
+
+export function cleanupOrphans(req?: OrphanCleanupRequest): Promise<OrphanCleanupResult> {
+  return request<OrphanCleanupResult>('/api/vault/cleanup-orphans', {
+    method: 'POST',
+    ...jsonBody(req ?? {}),
+  });
 }

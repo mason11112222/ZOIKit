@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   Compass,
   Images,
+  Layers,
   LayoutDashboard,
   Loader2,
   Menu,
@@ -17,26 +18,49 @@ import {
   X,
 } from 'lucide-react';
 import {
+  addWatcherHint,
+  applyProfile,
+  captureProfile,
+  cleanupOrphans,
   createModstateBackup,
+  createProfile,
+  deleteProfile,
   deleteVaultItem,
   deployVaultItem,
+  getDownloadStatus,
   getScan,
+  getWatcherStatus,
+  listBackups,
+  listProfiles,
   patchModState,
   refreshScan,
   rescueManagedMods,
   restoreVault,
+  scanWatcherNow,
+  startDownloads,
   syncCurseForge,
+  toggleWatcher,
   uploadVaultFile,
 } from './api';
 import { SettingsModal } from './components/SettingsModal';
 import CanvasGalleryPage from './pages/CanvasGalleryPage';
 import MissingCenterPage from './pages/MissingCenterPage';
 import OverviewPage from './pages/OverviewPage';
+import ProfilesPage from './pages/ProfilesPage';
 import SaveInspectorPage from './pages/SaveInspectorPage';
 import VaultPage from './pages/VaultPage';
-import type { ScanSnapshot } from './types';
+import type {
+  BackupRecord,
+  DownloadStatusResponse,
+  ModProfileRecord,
+  ModRecord,
+  OrphanCleanupResult,
+  ProfileCreateRequest,
+  ScanSnapshot,
+  WatcherStatus,
+} from './types';
 
-type TabId = 'overview' | 'saves' | 'gallery' | 'missing' | 'vault';
+type TabId = 'overview' | 'saves' | 'gallery' | 'missing' | 'vault' | 'profiles';
 
 interface Toast {
   id: number;
@@ -88,6 +112,13 @@ const NAV_ITEMS: NavItem[] = [
     icon: PackageOpen,
     count: (snapshot) => snapshot.health.vault_total,
   },
+  {
+    id: 'profiles',
+    label: '配置集',
+    hint: 'modstate 方案',
+    icon: Layers,
+    count: () => null,
+  },
 ];
 
 const TOAST_TONES: Record<Toast['kind'], string> = {
@@ -95,6 +126,8 @@ const TOAST_TONES: Record<Toast['kind'], string> = {
   error: 'border-[#E05A5A]/30 text-[#E05A5A]',
   info: 'border-white/10 text-[#ECEEF2]',
 };
+
+const POLL_INTERVAL_MS = 2500;
 
 function errorText(error: unknown): string {
   return error instanceof Error && error.message.length > 0 ? error.message : '未知错误';
@@ -167,13 +200,10 @@ function LoadingShell() {
       <aside className="hidden w-60 shrink-0 flex-col border-r border-white/10 bg-[#181A1F] p-4 md:flex">
         <div className="flex items-center gap-2.5">
           <SkeletonBlock className="size-8" />
-          <div className="flex-1 space-y-1.5">
-            <SkeletonBlock className="h-3.5 w-32" />
-            <SkeletonBlock className="h-2.5 w-20" />
-          </div>
+          <SkeletonBlock className="h-3.5 w-32" />
         </div>
         <div className="mt-8 space-y-2">
-          {[0, 1, 2, 3, 4].map((index) => (
+          {[0, 1, 2, 3, 4, 5].map((index) => (
             <SkeletonBlock key={index} className="h-9 w-full" />
           ))}
         </div>
@@ -243,8 +273,14 @@ export default function App() {
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [navOpen, setNavOpen] = useState(false);
+  const [watcherStatus, setWatcherStatus] = useState<WatcherStatus | null>(null);
+  const [downloadStatus, setDownloadStatus] = useState<DownloadStatusResponse | null>(null);
+  const [profiles, setProfiles] = useState<ModProfileRecord[]>([]);
+  const [backups, setBackups] = useState<BackupRecord[]>([]);
   const toastSeq = useRef(0);
   const toastTimers = useRef<number[]>([]);
+  const prevIngestedCount = useRef(0);
+  const batchWasRunning = useRef(false);
 
   useEffect(() => {
     const timers = toastTimers.current;
@@ -309,6 +345,87 @@ export default function App() {
     }
   }, [pushToast]);
 
+  const loadAuxData = useCallback(async () => {
+    const [watcher, download, profileList, backupList] = await Promise.allSettled([
+      getWatcherStatus(),
+      getDownloadStatus(),
+      listProfiles(),
+      listBackups(),
+    ]);
+    if (watcher.status === 'fulfilled') {
+      prevIngestedCount.current = watcher.value.ingested_count;
+      setWatcherStatus(watcher.value);
+    }
+    if (download.status === 'fulfilled') {
+      batchWasRunning.current = download.value.running === true;
+      setDownloadStatus(download.value);
+    }
+    if (profileList.status === 'fulfilled') setProfiles(profileList.value);
+    if (backupList.status === 'fulfilled') setBackups(backupList.value);
+  }, []);
+
+  useEffect(() => {
+    void loadAuxData();
+  }, [loadAuxData]);
+
+  useEffect(() => {
+    const watcherRunning = watcherStatus?.running === true;
+    const downloadsRunning = downloadStatus?.running === true;
+    if (!watcherRunning && !downloadsRunning) return;
+    let cancelled = false;
+    let active = false;
+
+    const poll = async () => {
+      if (cancelled || active || document.visibilityState === 'hidden') return;
+      active = true;
+      try {
+        if (watcherRunning) {
+          const watcher = await getWatcherStatus().catch(() => null);
+          if (watcher !== null && !cancelled) {
+            const previous = prevIngestedCount.current;
+            setWatcherStatus(watcher);
+            prevIngestedCount.current = watcher.ingested_count;
+            if (watcher.ingested_count > previous) {
+              pushToast('success', 'Downloads 监听已自动入库新 Mod');
+              await resync();
+            }
+          }
+        }
+        if (downloadsRunning) {
+          const download = await getDownloadStatus().catch(() => null);
+          if (download !== null && !cancelled) {
+            const wasRunning = batchWasRunning.current;
+            setDownloadStatus(download);
+            batchWasRunning.current = download.running === true;
+            if (wasRunning && !download.running && download.batch !== null) {
+              const { completed, failed, skipped } = download.batch;
+              pushToast('success', `下载任务完成：成功 ${completed}，失败 ${failed}，跳过 ${skipped}`);
+              await resync();
+            }
+          }
+        }
+      } finally {
+        active = false;
+      }
+    };
+
+    const timer = window.setInterval(() => {
+      void poll();
+    }, POLL_INTERVAL_MS);
+    void poll();
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') void poll();
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [watcherStatus?.running, downloadStatus?.running, pushToast, resync]);
+
   const withBusy = useCallback(
     async (key: string, task: () => Promise<void>) => {
       setBusyAction(key);
@@ -316,6 +433,7 @@ export default function App() {
         await task();
       } catch (error) {
         pushToast('error', errorText(error));
+        throw error;
       } finally {
         setBusyAction(null);
       }
@@ -328,15 +446,19 @@ export default function App() {
     await withBusy('refresh', async () => {
       const data = await refreshScan();
       setSnapshot(data);
+      void loadAuxData();
       pushToast('success', `扫描完成：${data.mods.length} 个 Mod · ${data.vault_items.length} 个 Vault 条目`);
-    });
-  }, [busyAction, pushToast, withBusy]);
+    }).catch(() => undefined);
+  }, [busyAction, loadAuxData, pushToast, withBusy]);
 
   const handleRestoreVault = useCallback(async () => {
     if (busyAction !== null) return;
     await withBusy('restore', async () => {
       const result = await restoreVault();
       await resync();
+      await listBackups()
+        .then(setBackups)
+        .catch(() => undefined);
       const backup = result.backup_path
         ? ` · modstate 备份 ${result.backup_path.split(/[\\/]/).pop() ?? result.backup_path}`
         : '';
@@ -344,7 +466,7 @@ export default function App() {
         'success',
         `Vault 自愈完成：恢复 ${result.restored_count} 项，已就绪 ${result.already_ok_count} 项${backup}`,
       );
-    });
+    }).catch(() => undefined);
   }, [busyAction, pushToast, resync, withBusy]);
 
   const handleRescueManaged = useCallback(async () => {
@@ -356,13 +478,15 @@ export default function App() {
         result.rescued_count > 0 ? 'success' : 'info',
         `88849 抢救完成：入库 ${result.rescued_count} 项，跳过 ${result.skipped_count} 项`,
       );
-    });
+    }).catch(() => undefined);
   }, [busyAction, pushToast, resync, withBusy]);
 
   const handleBackupModstate = useCallback(async () => {
     if (busyAction !== null) return;
     await withBusy('backup', async () => {
       const backup = await createModstateBackup();
+      const next = await listBackups().catch(() => null);
+      if (next !== null) setBackups(next);
       pushToast('success', `modstate.json 已备份：${backup.filename}`);
     });
   }, [busyAction, pushToast, withBusy]);
@@ -381,7 +505,7 @@ export default function App() {
         } else {
           pushToast('success', base);
         }
-      });
+      }).catch(() => undefined);
     },
     [busyAction, pushToast, resync, withBusy],
   );
@@ -464,12 +588,169 @@ export default function App() {
     [resync],
   );
 
+  const handleStartDownloads = useCallback(
+    async (modIds?: number[]) => {
+      await withBusy('start-downloads', async () => {
+        const batch = await startDownloads(modIds);
+        setDownloadStatus({ running: batch.running, batch });
+        batchWasRunning.current = batch.running === true;
+        if (batch.running) {
+          if (batch.total > 0) pushToast('info', '已启动多线程下载任务');
+        } else if (batch.total === 0) {
+          pushToast('info', '当前没有可直链下载的缺失 Mod');
+        } else {
+          pushToast(
+            'success',
+            `已完成 ${batch.completed}，失败 ${batch.failed}，跳过 ${batch.skipped}`,
+          );
+        }
+        if (!batch.running || batch.total === 0) {
+          await resync();
+        }
+      });
+    },
+    [pushToast, resync, withBusy],
+  );
+
+  const handleToggleWatcher = useCallback(
+    async (enabled: boolean) => {
+      await withBusy('toggle-watcher', async () => {
+        const next = await toggleWatcher(enabled);
+        prevIngestedCount.current = next.ingested_count;
+        setWatcherStatus(next);
+        pushToast(
+          next.running ? 'success' : 'info',
+          next.running ? 'Downloads 目录监听已开启' : 'Downloads 目录监听已关闭',
+        );
+      });
+    },
+    [pushToast, withBusy],
+  );
+
+  const handleScanWatcherNow = useCallback(async () => {
+    await withBusy('scan-watcher', async () => {
+      const next = await scanWatcherNow();
+      const previous = prevIngestedCount.current;
+      prevIngestedCount.current = next.ingested_count;
+      setWatcherStatus(next);
+      const added = Math.max(0, next.ingested_count - previous);
+      if (added > 0) await resync();
+      pushToast(added > 0 ? 'success' : 'info', `监听扫描完成：新入库 ${added} 个 Mod`);
+    });
+  }, [pushToast, resync, withBusy]);
+
+  const handleRegisterWatcherHint = useCallback(
+    (mod: ModRecord) => {
+      if (mod.ugc_id === null) {
+        pushToast('info', '该 Mod 缺少 UGC ID，无法登记监听提示');
+        return;
+      }
+      void addWatcherHint({
+        ugc_id: mod.ugc_id,
+        display_name: mod.name,
+        filename: mod.latest_file_name ?? '',
+        project_name: mod.project_name ?? '',
+      })
+        .then(() => {
+          pushToast('info', `已登记监听提示：${mod.name}`);
+          return getWatcherStatus().then(setWatcherStatus);
+        })
+        .catch((error: unknown) => {
+          pushToast('error', `登记监听提示失败：${errorText(error)}`);
+        });
+    },
+    [pushToast],
+  );
+
+  const handleCleanupOrphans = useCallback(async (): Promise<OrphanCleanupResult> => {
+    setBusyAction('cleanup-orphans');
+    try {
+      const result = await cleanupOrphans({ undeploy: true, dry_run: false });
+      await resync();
+      pushToast('success', `已清理 ${result.removed_count} 个零引用孤儿`);
+      return result;
+    } catch (error) {
+      pushToast('error', errorText(error));
+      throw error;
+    } finally {
+      setBusyAction(null);
+    }
+  }, [pushToast, resync]);
+
+  const handleCreateProfile = useCallback(
+    async (req: ProfileCreateRequest) => {
+      await withBusy('profile-create', async () => {
+        const profile = await createProfile(req);
+        const nextProfiles = await listProfiles().catch(() => null);
+        if (nextProfiles !== null) setProfiles(nextProfiles);
+        await resync();
+        pushToast('success', `已创建配置集：${profile.name}`);
+      });
+    },
+    [pushToast, resync, withBusy],
+  );
+
+  const handleCaptureProfile = useCallback(
+    async (profileId: string) => {
+      await withBusy(`profile-capture:${profileId}`, async () => {
+        const profile = await captureProfile(profileId);
+        setProfiles((current) =>
+          current.map((item) => (item.profile_id === profile.profile_id ? profile : item)),
+        );
+        await resync();
+        pushToast('success', `已更新配置集：${profile.name}`);
+      });
+    },
+    [pushToast, resync, withBusy],
+  );
+
+  const handleApplyProfile = useCallback(
+    async (profileId: string) => {
+      await withBusy(`profile-apply:${profileId}`, async () => {
+        const result = await applyProfile(profileId);
+        const next = await listProfiles().catch(() => null);
+        if (next !== null) setProfiles(next);
+        await listBackups()
+          .then(setBackups)
+          .catch(() => undefined);
+        await resync();
+        pushToast('success', `已应用配置集：${result.name}（${result.enabled_mods} 个 Mod 启用）`);
+      });
+    },
+    [pushToast, resync, withBusy],
+  );
+
+  const handleDeleteProfile = useCallback(
+    async (profileId: string) => {
+      await withBusy(`profile-delete:${profileId}`, async () => {
+        const target = profiles.find((item) => item.profile_id === profileId);
+        await deleteProfile(profileId);
+        setProfiles((current) => current.filter((item) => item.profile_id !== profileId));
+        pushToast('success', `已删除配置集：${target?.name ?? profileId}`);
+      });
+    },
+    [profiles, pushToast, withBusy],
+  );
+
+  const handleRefreshProfiles = useCallback(async () => {
+    await withBusy('profiles-refresh', async () => {
+      const [nextProfiles, nextBackups] = await Promise.all([listProfiles(), listBackups()]);
+      setProfiles(nextProfiles);
+      setBackups(nextBackups);
+      await resync();
+      pushToast('success', `已刷新：${nextProfiles.length} 个配置集 · ${nextBackups.length} 份备份`);
+    });
+  }, [pushToast, resync, withBusy]);
+
   const handleSettingsSaved = useCallback(() => {
     pushToast('success', '设置已保存，正在重新扫描');
     void refreshScan()
-      .then((data) => setSnapshot(data))
+      .then((data) => {
+        setSnapshot(data);
+        void loadAuxData();
+      })
       .catch((error: unknown) => pushToast('error', `重新扫描失败：${errorText(error)}`));
-  }, [pushToast]);
+  }, [loadAuxData, pushToast]);
 
   if (loading && snapshot === null) return <LoadingShell />;
   if (initialError !== null && snapshot === null) {
@@ -479,6 +760,8 @@ export default function App() {
 
   const refreshing = busyAction === 'refresh';
   const activeItem = NAV_ITEMS.find((item) => item.id === tab) ?? NAV_ITEMS[0];
+  const downloadsRunning = downloadStatus?.running === true;
+  const watcherRunning = watcherStatus?.running === true;
 
   const navList = (compact: boolean) => (
     <nav aria-label="主导航" className="space-y-1">
@@ -509,7 +792,15 @@ export default function App() {
                   <span className="block truncate text-xs font-medium">{item.label}</span>
                   <span className="block truncate text-[10px] text-[#949BA8]/80">{item.hint}</span>
                 </span>
-                {count !== null ? (
+                {item.id === 'profiles' && profiles.length > 0 ? (
+                  <span
+                    className={`shrink-0 rounded-full px-1.5 py-px text-[10px] font-semibold tabular-nums ${
+                      active ? 'bg-[#E86F51]/20 text-[#E86F51]' : 'bg-white/[0.06] text-[#949BA8]'
+                    }`}
+                  >
+                    {profiles.length}
+                  </span>
+                ) : count !== null ? (
                   <span
                     className={`shrink-0 rounded-full px-1.5 py-px text-[10px] font-semibold tabular-nums ${
                       danger
@@ -572,14 +863,11 @@ export default function App() {
     <div className="min-h-dvh bg-[#111215] text-[#ECEEF2]">
       <div className="flex min-h-dvh">
         <aside className="sticky top-0 hidden h-dvh w-60 shrink-0 flex-col border-r border-white/10 bg-[#181A1F] md:flex">
-          <div className="flex items-center gap-2.5 px-4 pb-4 pt-5">
+          <div className="flex items-center justify-center gap-2.5 px-4 pb-4 pt-5">
             <BrandMark />
-            <div className="min-w-0 flex-1">
-              <p className="truncate text-sm font-semibold leading-5">inZOI Mod Manager</p>
-              <span className="mt-0.5 inline-flex items-center rounded border border-[#E86F51]/30 bg-[#E86F51]/10 px-1.5 py-px text-[10px] font-medium text-[#E86F51]">
-                Plan A+ Vault
-              </span>
-            </div>
+            <p className="min-w-0 truncate text-sm font-semibold leading-5 text-[#ECEEF2]">
+              inZOI Mod Manager
+            </p>
           </div>
           <div className="flex-1 overflow-y-auto px-3">{navList(false)}</div>
           <div className="border-t border-white/10 p-3">{sidebarFooter(false)}</div>
@@ -608,8 +896,8 @@ export default function App() {
               <BrandMark />
               <div className="min-w-0 flex-1">
                 <p className="truncate text-sm font-semibold leading-5">inZOI Mod Manager</p>
-                <p className="truncate text-[10px] text-[#949BA8]">
-                  Plan A+ Vault · <span className="tabular-nums">{formatTimestamp(snapshot.scanned_at)}</span>
+                <p className="truncate text-[10px] text-[#949BA8] tabular-nums">
+                  {formatTimestamp(snapshot.scanned_at)}
                 </p>
               </div>
               <button
@@ -637,6 +925,26 @@ export default function App() {
                 <p className="truncate text-[11px] text-[#949BA8]">{activeItem.hint}</p>
               </div>
               <div className="flex shrink-0 items-center gap-3 text-[11px] text-[#949BA8]">
+                {downloadsRunning ? (
+                  <span className="inline-flex h-6 items-center gap-1.5 rounded-full border border-[#E86F51]/40 bg-[#E86F51]/10 px-2.5 font-medium text-[#E86F51] tabular-nums">
+                    <Loader2 className="size-3 animate-spin" />
+                    正在下载 {downloadStatus?.batch?.completed ?? 0}/{downloadStatus?.batch?.total ?? 0}
+                  </span>
+                ) : null}
+                {watcherRunning ? (
+                  <button
+                    type="button"
+                    onClick={() => navigate('missing')}
+                    title="前往缺失补齐查看监听日志"
+                    className="inline-flex h-6 items-center gap-1.5 rounded-full border border-[#3FB984]/40 bg-[#3FB984]/10 px-2.5 font-medium text-[#3FB984] transition hover:bg-[#3FB984]/15"
+                  >
+                    <span className="relative flex size-1.5 shrink-0">
+                      <span className="absolute inline-flex size-full animate-ping rounded-full bg-[#3FB984] opacity-75" />
+                      <span className="relative inline-flex size-1.5 rounded-full bg-[#3FB984]" />
+                    </span>
+                    监听 Downloads
+                  </button>
+                ) : null}
                 {busyAction !== null ? (
                   <span className="inline-flex items-center gap-1.5 text-[#E86F51]">
                     <Loader2 className="size-3.5 animate-spin" />
@@ -672,10 +980,16 @@ export default function App() {
               <MissingCenterPage
                 snapshot={snapshot}
                 busyAction={busyAction}
+                watcherStatus={watcherStatus}
+                downloadStatus={downloadStatus}
                 onSyncCurseForge={handleSyncCurseForge}
                 onUploadForMod={handleUploadForMod}
+                onStartDownloads={handleStartDownloads}
+                onToggleWatcher={handleToggleWatcher}
+                onScanWatcherNow={handleScanWatcherNow}
+                onRegisterWatcherHint={handleRegisterWatcherHint}
               />
-            ) : (
+            ) : tab === 'vault' ? (
               <VaultPage
                 snapshot={snapshot}
                 busyAction={busyAction}
@@ -685,6 +999,20 @@ export default function App() {
                 onDeployItem={handleDeployItem}
                 onDeleteItem={handleDeleteItem}
                 onUpdateModState={handleUpdateModState}
+                onCleanupOrphans={handleCleanupOrphans}
+              />
+            ) : (
+              <ProfilesPage
+                snapshot={snapshot}
+                profiles={profiles}
+                backups={backups}
+                busyAction={busyAction}
+                onCreateProfile={handleCreateProfile}
+                onCaptureProfile={handleCaptureProfile}
+                onApplyProfile={handleApplyProfile}
+                onDeleteProfile={handleDeleteProfile}
+                onBackupModstate={handleBackupModstate}
+                onRefreshProfiles={handleRefreshProfiles}
               />
             )}
           </main>
