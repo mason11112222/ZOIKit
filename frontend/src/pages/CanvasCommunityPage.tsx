@@ -81,14 +81,20 @@ function CanvasDesktopView({
 }: CanvasCommunityPageProps & { canvasApi: DesktopCanvasApi }) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const [viewState, setViewState] = useState<CanvasViewState>(DEFAULT_VIEW_STATE);
-  // 宿主区尺寸（不含位置），用于判断视图是否可安全显示。
-  const [hostSize, setHostSize] = useState({ width: 0, height: 0 });
-  const sizeRef = useRef({ width: 0, height: 0 });
+  // 宿主区完整矩形，用于同步原生 WebContentsView 位置与尺寸。
+  const [hostBounds, setHostBounds] = useState<CanvasViewBounds>({
+    x: 0,
+    y: 0,
+    width: 0,
+    height: 0,
+  });
+  const boundsRef = useRef<CanvasViewBounds>({ x: 0, y: 0, width: 0, height: 0 });
   const shownRef = useRef(false);
-  const overlayBlockedRef = useRef(overlayBlocked);
+  const shouldHide = Boolean(overlayBlocked || viewState.error);
+  const shouldHideRef = useRef(shouldHide);
 
   const displayUrl = viewState.url || CANVAS_HOME_URL;
-  const canShow = !overlayBlocked && hostSize.width > 0 && hostSize.height > 0;
+  const canShow = !shouldHide && hostBounds.width > 0 && hostBounds.height > 0;
 
   useEffect(() => {
     const unsubscribe = canvasApi.onStateChange((state) => setViewState(state));
@@ -99,8 +105,8 @@ function CanvasDesktopView({
     return () => {
       if (typeof unsubscribe === 'function') unsubscribe();
       shownRef.current = false;
-      sizeRef.current = { width: 0, height: 0 };
-      // 保活：仅从窗口移除视图，不销毁页面会话。
+      boundsRef.current = { x: 0, y: 0, width: 0, height: 0 };
+      // 保活：仅从窗口隐藏视图，不销毁页面会话。
       silence(canvasApi.hide());
     };
   }, [canvasApi]);
@@ -109,23 +115,24 @@ function CanvasDesktopView({
     const host = hostRef.current;
     if (!host) return;
     const rect = host.getBoundingClientRect();
-    const next = {
+    const next: CanvasViewBounds = {
+      x: Math.max(0, Math.round(rect.x)),
+      y: Math.max(0, Math.round(rect.y)),
       width: Math.max(0, Math.round(rect.width)),
       height: Math.max(0, Math.round(rect.height)),
     };
-    if (sizeRef.current.width !== next.width || sizeRef.current.height !== next.height) {
-      sizeRef.current = next;
-      setHostSize(next);
+    const prev = boundsRef.current;
+    if (
+      prev.x !== next.x ||
+      prev.y !== next.y ||
+      prev.width !== next.width ||
+      prev.height !== next.height
+    ) {
+      boundsRef.current = next;
+      setHostBounds(next);
     }
-    if (!overlayBlockedRef.current && next.width > 0 && next.height > 0 && shownRef.current) {
-      silence(
-        canvasApi.setBounds({
-          x: Math.round(rect.x),
-          y: Math.round(rect.y),
-          width: next.width,
-          height: next.height,
-        }),
-      );
+    if (!shouldHideRef.current && next.width > 0 && next.height > 0 && shownRef.current) {
+      silence(canvasApi.setBounds(next));
     }
   }, [canvasApi]);
 
@@ -148,30 +155,21 @@ function CanvasDesktopView({
   }, [measure]);
 
   useEffect(() => {
-    overlayBlockedRef.current = overlayBlocked;
-    if (overlayBlocked) {
+    shouldHideRef.current = shouldHide;
+    if (shouldHide) {
       shownRef.current = false;
       silence(canvasApi.hide());
       return;
     }
-    const host = hostRef.current;
-    if (!host || hostSize.width <= 0 || hostSize.height <= 0) return;
-    const rect = host.getBoundingClientRect();
-    const bounds: CanvasViewBounds = {
-      x: Math.round(rect.x),
-      y: Math.round(rect.y),
-      width: Math.max(0, Math.round(rect.width)),
-      height: Math.max(0, Math.round(rect.height)),
-    };
-    if (bounds.width <= 0 || bounds.height <= 0) return;
+    if (hostBounds.width <= 0 || hostBounds.height <= 0) return;
 
     if (shownRef.current) {
-      silence(canvasApi.setBounds(bounds));
+      silence(canvasApi.setBounds(hostBounds));
     } else {
       shownRef.current = true;
-      silence(canvasApi.show(bounds));
+      silence(canvasApi.show(hostBounds));
     }
-  }, [canvasApi, overlayBlocked]);
+  }, [canvasApi, shouldHide, hostBounds.x, hostBounds.y, hostBounds.width, hostBounds.height]);
 
   return (
     <div className="h-full flex flex-col overflow-hidden bg-white">
