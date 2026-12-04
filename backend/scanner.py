@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import stat as stat_module
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -259,12 +260,9 @@ def is_temp_name(name: str) -> bool:
     return lowered.strip(".") in TEMP_TOKENS
 
 
-def _is_visible(stat: os.stat_result) -> bool:
-    hidden_flag = getattr(os, "FILE_ATTRIBUTE_HIDDEN", 0)
-    hidden = bool(getattr(stat, "st_file_attributes", 0) & hidden_flag)
-    if not hidden and not stat.st_mode & 0o2:
-        return True
-    return bool(stat.st_mode & 0o100) and not hidden
+def _is_visible(info: os.stat_result) -> bool:
+    hidden_flag = getattr(stat_module, "FILE_ATTRIBUTE_HIDDEN", 0)
+    return not bool(getattr(info, "st_file_attributes", 0) & hidden_flag)
 
 
 def _entry_visible(entry: Entry) -> bool:
@@ -1283,7 +1281,6 @@ def attach_vault_references(records: list[ModRecord], vault_items: list[VaultIte
 
 def build_health(
     records: list[ModRecord],
-    records_by_key: dict[str, ModRecord],
     vault_items: list[VaultItemRecord],
     saves: list[SaveRecord],
     presets: list[PresetRecord],
@@ -1373,12 +1370,10 @@ def scan(
         for agg in aggregates.values()
     ]
     mods.sort(key=mod_sort_key)
-    records_by_key = {record.key: record for record in mods}
     vault_items = vault.items
     attach_vault_references(mods, vault_items)
     health = build_health(
         mods,
-        records_by_key,
         vault_items,
         save_records,
         preset_records,

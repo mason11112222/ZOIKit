@@ -9,11 +9,9 @@ import {
   ShieldCheck,
   Wrench,
 } from 'lucide-react';
-import { ModPresenceBadge } from '../components/StatusBadge';
 import type {
   GhostLibraryEntry,
   HealthSummary,
-  ModPresence,
   PathsStatus,
   ScanSnapshot,
 } from '../types';
@@ -35,15 +33,6 @@ const CARD = 'rounded-xl border border-white/10 bg-[#181A1F]';
 const ELEVATED = 'rounded-lg border border-white/10 bg-[#20232A]';
 const PRIMARY_BTN =
   'inline-flex h-8 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-[#E86F51] px-3 text-xs font-medium text-white transition hover:bg-[#D85E40] disabled:cursor-not-allowed disabled:opacity-50';
-const GHOST_STATUS_PRESENCE: Record<string, ModPresence> = {
-  installed: 'vault_deployed',
-  vault_deployed: 'vault_deployed',
-  deployed: 'vault_deployed',
-  vault_only: 'vault_only',
-  missing: 'missing',
-  unmanaged_only: 'unmanaged_only',
-  managed_at_risk: 'managed_at_risk',
-};
 
 function ratio(part: number, total: number): number {
   if (total <= 0) return 0;
@@ -105,8 +94,6 @@ function SectionCard({
 }
 
 function GhostRow({ entry }: { entry: GhostLibraryEntry }) {
-  const presence =
-    entry.status ? GHOST_STATUS_PRESENCE[entry.status.toLowerCase().trim()] : undefined;
   return (
     <li className="flex items-center justify-between gap-3 px-3 py-2">
       <div className="min-w-0 flex-1">
@@ -120,13 +107,9 @@ function GhostRow({ entry }: { entry: GhostLibraryEntry }) {
           <p className="truncate font-mono text-[10px] text-[#949BA8]/70">{entry.folder}</p>
         ) : null}
       </div>
-      {presence ? (
-        <ModPresenceBadge presence={presence} />
-      ) : (
-        <span className="shrink-0 rounded-full border border-white/10 bg-white/[0.04] px-2 py-0.5 text-[11px] text-[#949BA8]">
-          {entry.status || '未知状态'}
-        </span>
-      )}
+      <span className="shrink-0 rounded-full border border-white/10 bg-white/[0.04] px-2 py-0.5 text-[11px] text-[#949BA8]">
+        {entry.status || '未知状态'}
+      </span>
     </li>
   );
 }
