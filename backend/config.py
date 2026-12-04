@@ -85,6 +85,12 @@ def resolve_vault_dir(paths: RuntimePaths, settings: AppSettings) -> Path:
     return paths.default_vault_dir
 
 
+def resolve_downloads_dir(settings: AppSettings) -> Path:
+    if settings.downloads_dir.strip():
+        return Path(settings.downloads_dir)
+    return Path.home() / "Downloads"
+
+
 def mask_api_key(api_key: str) -> str:
     key = api_key.strip()
     if not key:
@@ -106,4 +112,8 @@ def to_public_settings(paths: RuntimePaths, settings: AppSettings) -> SettingsPu
         cf_api_key_configured=configured,
         cf_api_key_masked=mask_api_key(settings.cf_api_key) if configured else "",
         resolved_vault_dir=str(resolve_vault_dir(paths, settings)),
+        downloads_dir=settings.downloads_dir,
+        resolved_downloads_dir=str(resolve_downloads_dir(settings)),
+        watcher_enabled=settings.watcher_enabled,
+        active_profile_id=settings.active_profile_id,
     )

@@ -21,22 +21,37 @@ from backend.config import (
 )
 from backend.curseforge import sync_curseforge_metadata
 from backend.db import Database
+from backend.downloader import DownloadManager
 from backend.models import (
     BackupRecord,
     CurseForgeSyncRequest,
     CurseForgeSyncResult,
+    DownloadBatchStatus,
+    DownloadStartRequest,
+    DownloadStatusResponse,
+    ModProfileRecord,
     ModStatePatch,
+    OrphanCleanupRequest,
+    OrphanCleanupResult,
+    ProfileApplyResult,
+    ProfileCreateRequest,
     RescueResult,
     RestoreResult,
     ScanSnapshot,
     SettingsPublic,
     SettingsUpdate,
     VaultItemRecord,
+    WatcherHintRecord,
+    WatcherHintRequest,
+    WatcherStatus,
+    WatcherToggleRequest,
 )
+from backend.profiles import ProfileManager, cleanup_orphan_vault_items
 from backend.scanner import collect_known_local_meta, resolve_preset_thumbnail, scan_workspace
 from backend.vault import VaultManager
+from backend.watcher import DownloadsWatcher
 
-APP_VERSION = "0.1.0"
+APP_VERSION = "0.2.0"
 CORS_ALLOW_ORIGINS = (
     "http://127.0.0.1:5173",
     "http://localhost:5173",
@@ -99,15 +114,41 @@ class _SnapshotCache:
 
 
 class _AppState:
-    def __init__(self, root_dir: Path | None, cf_transport: httpx.AsyncBaseTransport | None) -> None:
+    def __init__(
+        self,
+        root_dir: Path | None,
+        cf_transport: httpx.AsyncBaseTransport | None,
+        download_transport: httpx.BaseTransport | None = None,
+    ) -> None:
         self.paths: RuntimePaths = default_runtime_paths(root_dir)
         self.cf_transport = cf_transport
         self.cache = _SnapshotCache()
         self._vault_managers: dict[str, VaultManager] = {}
         self._vault_lock = threading.RLock()
         self.db = Database(self.paths.db_path)
+        self.downloader = DownloadManager(
+            get_vault=self.vault,
+            get_settings=lambda: load_settings(self.paths),
+            db=self.db,
+            on_ingested=self.invalidate,
+            transport=download_transport,
+        )
+        self.watcher = DownloadsWatcher(
+            get_vault=self.vault,
+            get_settings=lambda: load_settings(self.paths),
+            get_snapshot=self.current_snapshot,
+            db=self.db,
+            on_ingested=self.invalidate,
+        )
+        self.profiles = ProfileManager(paths=self.paths, db=self.db, get_vault=self.vault)
+
+    def startup(self) -> None:
+        if load_settings(self.paths).watcher_enabled:
+            self.watcher.start()
 
     def close(self) -> None:
+        self.watcher.stop()
+        self.downloader.shutdown()
         self.db.close()
 
     def vault(self) -> VaultManager:
@@ -189,6 +230,13 @@ def _register_shell_routes(application: FastAPI, state: _AppState) -> None:
     async def put_settings(patch: SettingsUpdate) -> SettingsPublic:
         settings = await anyio.to_thread.run_sync(update_settings, state.paths, patch)
         state.invalidate()
+        if settings.watcher_enabled:
+            if not state.watcher.get_status().running:
+                await anyio.to_thread.run_sync(state.watcher.start)
+            else:
+                await anyio.to_thread.run_sync(state.watcher.reload_settings)
+        elif state.watcher.get_status().running:
+            await anyio.to_thread.run_sync(state.watcher.stop)
         return to_public_settings(state.paths, settings)
 
     @application.post("/api/curseforge/sync", response_model=CurseForgeSyncResult)
@@ -196,7 +244,7 @@ def _register_shell_routes(application: FastAPI, state: _AppState) -> None:
         request = req if req is not None else CurseForgeSyncRequest()
         snapshot = await anyio.to_thread.run_sync(state.current_snapshot)
         settings = load_settings(state.paths)
-        if request.mod_ids:
+        if request.mod_ids is not None:
             ugc_ids = [ugc_id for ugc_id in dict.fromkeys(request.mod_ids) if ugc_id >= 0]
         else:
             ugc_ids = list(dict.fromkeys(mod.ugc_id for mod in snapshot.mods if mod.ugc_id is not None))
@@ -310,6 +358,94 @@ def _register_shell_routes(application: FastAPI, state: _AppState) -> None:
             raise HTTPException(status_code=404, detail="modstate.json 尚不存在")
         return record
 
+    @application.post("/api/downloads/start", response_model=DownloadBatchStatus)
+    async def start_downloads(request: DownloadStartRequest | None = None) -> DownloadBatchStatus:
+        req = request if request is not None else DownloadStartRequest()
+        snapshot = await anyio.to_thread.run_sync(state.current_snapshot)
+        try:
+            return state.downloader.start_batch(snapshot, mod_ids=req.mod_ids, concurrency=req.concurrency)
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @application.get("/api/downloads/status", response_model=DownloadStatusResponse)
+    def downloads_status() -> DownloadStatusResponse:
+        return state.downloader.get_status()
+
+    @application.get("/api/watcher/status", response_model=WatcherStatus)
+    def watcher_status() -> WatcherStatus:
+        return state.watcher.get_status()
+
+    @application.post("/api/watcher/toggle", response_model=WatcherStatus)
+    async def watcher_toggle(req: WatcherToggleRequest) -> WatcherStatus:
+        await anyio.to_thread.run_sync(
+            update_settings, state.paths, SettingsUpdate(watcher_enabled=req.enabled)
+        )
+        if req.enabled:
+            return await anyio.to_thread.run_sync(state.watcher.start)
+        return await anyio.to_thread.run_sync(state.watcher.stop)
+
+    @application.post("/api/watcher/scan-now", response_model=WatcherStatus)
+    async def watcher_scan_now() -> WatcherStatus:
+        return await anyio.to_thread.run_sync(state.watcher.scan_once, False)
+
+    @application.post("/api/watcher/hints", response_model=WatcherHintRecord)
+    def watcher_add_hint(req: WatcherHintRequest) -> WatcherHintRecord:
+        return state.watcher.add_hint(req)
+
+    @application.delete("/api/watcher/hints/{hint_id}")
+    def watcher_delete_hint(hint_id: str) -> dict[str, bool]:
+        deleted = state.watcher.delete_hint(hint_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail="提示条目不存在")
+        return {"deleted": True}
+
+    @application.get("/api/profiles", response_model=list[ModProfileRecord])
+    async def list_profiles() -> list[ModProfileRecord]:
+        return await anyio.to_thread.run_sync(state.profiles.list_profiles)
+
+    @application.post("/api/profiles", response_model=ModProfileRecord)
+    async def create_profile(req: ProfileCreateRequest) -> ModProfileRecord:
+        snapshot = await anyio.to_thread.run_sync(state.refresh_snapshot)
+        try:
+            return await anyio.to_thread.run_sync(state.profiles.create_profile, req, snapshot)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @application.put("/api/profiles/{profile_id}/capture", response_model=ModProfileRecord)
+    def capture_profile(profile_id: str) -> ModProfileRecord:
+        try:
+            return state.profiles.capture_profile(profile_id)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail="配置集不存在") from exc
+
+    @application.post("/api/profiles/{profile_id}/apply", response_model=ProfileApplyResult)
+    async def apply_profile(profile_id: str) -> ProfileApplyResult:
+        try:
+            result = await anyio.to_thread.run_sync(state.profiles.apply_profile, profile_id)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail="配置集不存在") from exc
+        except OSError as exc:
+            raise HTTPException(status_code=500, detail=f"应用配置集失败：{exc}") from exc
+        state.invalidate()
+        return result
+
+    @application.delete("/api/profiles/{profile_id}")
+    def delete_profile(profile_id: str) -> dict[str, bool]:
+        if not state.profiles.delete_profile(profile_id):
+            raise HTTPException(status_code=404, detail="配置集不存在")
+        return {"deleted": True}
+
+    @application.post("/api/vault/cleanup-orphans", response_model=OrphanCleanupResult)
+    async def cleanup_orphans(req: OrphanCleanupRequest | None = None) -> OrphanCleanupResult:
+        request = req if req is not None else OrphanCleanupRequest()
+        snapshot = await anyio.to_thread.run_sync(state.refresh_snapshot)
+        result = await anyio.to_thread.run_sync(
+            cleanup_orphan_vault_items, state.vault(), snapshot, request
+        )
+        if not result.dry_run and result.removed_count > 0:
+            state.invalidate()
+        return result
+
     @application.api_route("/{full_path:path}", methods=["GET", "HEAD"], include_in_schema=False)
     async def spa_fallback(full_path: str) -> FileResponse:
         dist = state.frontend_dist()
@@ -330,16 +466,19 @@ def _register_shell_routes(application: FastAPI, state: _AppState) -> None:
 def create_app(
     root_dir: Path | None = None,
     cf_transport: httpx.AsyncBaseTransport | None = None,
+    download_transport: httpx.BaseTransport | None = None,
 ) -> FastAPI:
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
+        context = application.state.ctx
+        context.startup()
         try:
             yield
         finally:
-            application.state.ctx.close()
+            context.close()
 
     application = FastAPI(title="inZOI Mod Manager", version=APP_VERSION, lifespan=lifespan)
-    state = _AppState(root_dir, cf_transport)
+    state = _AppState(root_dir, cf_transport, download_transport)
     application.state.ctx = state
     application.add_middleware(
         CORSMiddleware,

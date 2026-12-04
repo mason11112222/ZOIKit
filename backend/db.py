@@ -44,6 +44,18 @@ CREATE TABLE IF NOT EXISTS vault_items (
 )
 """
 
+_MOD_PROFILES_SCHEMA = """
+CREATE TABLE IF NOT EXISTS mod_profiles (
+    profile_id TEXT PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    description TEXT NOT NULL DEFAULT '',
+    game_version TEXT NOT NULL DEFAULT '',
+    mods_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+)
+"""
+
 _CF_MODS_UPSERT = """
 INSERT INTO cf_mods (
     ugc_id, name, author, thumbnail_url, website_url,
@@ -94,6 +106,23 @@ SELECT item_id, project_name, ugc_id, display_name, source_filename,
 FROM vault_items
 """
 
+_MOD_PROFILES_SELECT = """
+SELECT profile_id, name, description, game_version, mods_json, created_at, updated_at
+FROM mod_profiles
+"""
+
+_MOD_PROFILES_UPSERT = """
+INSERT INTO mod_profiles (
+    profile_id, name, description, game_version, mods_json, created_at, updated_at
+) VALUES (?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(profile_id) DO UPDATE SET
+    name = excluded.name,
+    description = excluded.description,
+    game_version = excluded.game_version,
+    mods_json = excluded.mods_json,
+    updated_at = excluded.updated_at
+"""
+
 _INT_LIST = TypeAdapter(list[int])
 
 
@@ -116,6 +145,24 @@ def _to_int(value: object) -> int | None:
         return None
 
 
+def _row_to_profile(row: sqlite3.Row) -> dict:
+    try:
+        mods = json.loads(row["mods_json"] or "{}")
+    except (TypeError, ValueError):
+        mods = {}
+    if not isinstance(mods, dict):
+        mods = {}
+    return {
+        "profile_id": row["profile_id"],
+        "name": row["name"],
+        "description": row["description"] or "",
+        "game_version": row["game_version"] or "",
+        "mods": mods,
+        "created_at": row["created_at"] or "",
+        "updated_at": row["updated_at"] or "",
+    }
+
+
 class Database:
     def __init__(self, db_path: Path) -> None:
         self.db_path = Path(db_path)
@@ -129,6 +176,7 @@ class Database:
             with self._tx() as conn:
                 conn.execute(_CF_MODS_SCHEMA)
                 conn.execute(_VAULT_ITEMS_SCHEMA)
+                conn.execute(_MOD_PROFILES_SCHEMA)
 
     def close(self) -> None:
         with self._lock:
@@ -213,6 +261,40 @@ class Database:
     def delete_vault_item(self, item_id: str) -> bool:
         with self._tx() as conn:
             cursor = conn.execute("DELETE FROM vault_items WHERE item_id = ?", (item_id,))
+        return cursor.rowcount > 0
+
+    def list_profiles(self) -> list[dict]:
+        with self._lock:
+            rows = self._conn.execute(_MOD_PROFILES_SELECT + " ORDER BY updated_at DESC, name ASC").fetchall()
+        return [_row_to_profile(row) for row in rows]
+
+    def get_profile(self, profile_id: str) -> dict | None:
+        with self._lock:
+            row = self._conn.execute(_MOD_PROFILES_SELECT + " WHERE profile_id = ?", (profile_id,)).fetchone()
+        return None if row is None else _row_to_profile(row)
+
+    def get_profile_by_name(self, name: str) -> dict | None:
+        with self._lock:
+            row = self._conn.execute(_MOD_PROFILES_SELECT + " WHERE name = ?", (name,)).fetchone()
+        return None if row is None else _row_to_profile(row)
+
+    def upsert_profile(
+        self,
+        profile_id: str,
+        name: str,
+        description: str,
+        game_version: str,
+        mods: dict,
+        created_at: str,
+        updated_at: str,
+    ) -> None:
+        params = (profile_id, name, description, game_version, json.dumps(mods), created_at, updated_at)
+        with self._tx() as conn:
+            conn.execute(_MOD_PROFILES_UPSERT, params)
+
+    def delete_profile(self, profile_id: str) -> bool:
+        with self._tx() as conn:
+            cursor = conn.execute("DELETE FROM mod_profiles WHERE profile_id = ?", (profile_id,))
         return cursor.rowcount > 0
 
     @staticmethod

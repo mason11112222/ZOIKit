@@ -30,6 +30,22 @@ class VaultItemKind(StrEnum):
     pak = "pak"
 
 
+class CompatStatus(StrEnum):
+    ok = "ok"
+    game_mismatch = "game_mismatch"
+    validation_error = "validation_error"
+    unknown = "unknown"
+
+
+class DownloadTaskState(StrEnum):
+    queued = "queued"
+    downloading = "downloading"
+    ingesting = "ingesting"
+    completed = "completed"
+    failed = "failed"
+    skipped = "skipped"
+
+
 class AppSettings(BaseModel):
     inzoi_docs: str = r"C:\Users\ZMS\Documents\inZOI"
     cfcore_dir: str = r"C:\Users\ZMS\AppData\Local\inZOI\User_data\88849"
@@ -38,6 +54,9 @@ class AppSettings(BaseModel):
     deploy_mode: DeployMode = DeployMode.copy
     cf_api_key: str = ""
     main_save_id: str = "20261203-094305"
+    downloads_dir: str = ""
+    watcher_enabled: bool = False
+    active_profile_id: str = ""
 
 
 class SettingsUpdate(BaseModel):
@@ -48,6 +67,9 @@ class SettingsUpdate(BaseModel):
     deploy_mode: DeployMode | None = None
     cf_api_key: str | None = None
     main_save_id: str | None = None
+    downloads_dir: str | None = None
+    watcher_enabled: bool | None = None
+    active_profile_id: str | None = None
 
 
 class SettingsPublic(BaseModel):
@@ -60,6 +82,10 @@ class SettingsPublic(BaseModel):
     cf_api_key_configured: bool
     cf_api_key_masked: str
     resolved_vault_dir: str
+    downloads_dir: str = ""
+    resolved_downloads_dir: str = ""
+    watcher_enabled: bool = False
+    active_profile_id: str = ""
 
 
 class CurseForgeMeta(BaseModel):
@@ -95,6 +121,9 @@ class SaveModEntry(BaseModel):
     enabled: bool = False
     load_order: int = 0
     cf_url: str | None = None
+    compat_status: CompatStatus = CompatStatus.unknown
+    validated_game_version: str = ""
+    validation_error: str = ""
 
 
 class SaveRecord(BaseModel):
@@ -147,6 +176,11 @@ class ModRecord(BaseModel):
     preset_ref_count: int = 0
     cf_dependencies: list[int] = Field(default_factory=list)
     cfcore_status: str | None = None
+    download_url: str | None = None
+    compat_status: CompatStatus = CompatStatus.unknown
+    validated_game_version: str = ""
+    validated_mod_version: str = ""
+    validation_error: str = ""
 
 
 class VaultItemRecord(BaseModel):
@@ -164,6 +198,9 @@ class VaultItemRecord(BaseModel):
     size_bytes: int = 0
     save_refs: list[str] = Field(default_factory=list)
     preset_refs: list[str] = Field(default_factory=list)
+    compat_status: CompatStatus = CompatStatus.unknown
+    validated_game_version: str = ""
+    validation_error: str = ""
 
 
 class PathsStatus(BaseModel):
@@ -194,6 +231,10 @@ class HealthSummary(BaseModel):
     ghost_library_entries: list[GhostLibraryEntry] = Field(default_factory=list)
     temp_remnants: list[str] = Field(default_factory=list)
     cf_api_key_configured: bool = False
+    game_version: str = ""
+    compat_warning_count: int = 0
+    orphan_vault_count: int = 0
+    direct_downloadable_missing_count: int = 0
 
 
 class ScanSnapshot(BaseModel):
@@ -242,3 +283,120 @@ class CurseForgeSyncResult(BaseModel):
     used_fallback: int
     api_key_configured: bool
     error: str | None = None
+
+
+class DownloadItemStatus(BaseModel):
+    ugc_id: int
+    name: str
+    status: DownloadTaskState
+    filename: str = ""
+    bytes_downloaded: int = 0
+    total_bytes: int | None = None
+    error: str | None = None
+    vault_item_id: str | None = None
+
+
+class DownloadBatchStatus(BaseModel):
+    batch_id: str
+    running: bool
+    total: int
+    completed: int
+    failed: int
+    skipped: int
+    started_at: str
+    finished_at: str | None = None
+    items: list[DownloadItemStatus] = Field(default_factory=list)
+
+
+class DownloadStatusResponse(BaseModel):
+    running: bool = False
+    batch: DownloadBatchStatus | None = None
+
+
+class DownloadStartRequest(BaseModel):
+    mod_ids: list[int] | None = None
+    concurrency: int = Field(default=4, ge=1, le=8)
+
+
+class WatcherHintRequest(BaseModel):
+    ugc_id: int | None = None
+    display_name: str = ""
+    filename: str = ""
+    project_name: str = ""
+
+
+class WatcherHintRecord(BaseModel):
+    hint_id: str
+    ugc_id: int | None = None
+    display_name: str = ""
+    filename: str = ""
+    project_name: str = ""
+    created_at: str
+    expires_at: str
+
+
+class WatcherEvent(BaseModel):
+    event_id: str
+    timestamp: str
+    filename: str
+    status: str
+    ugc_id: int | None = None
+    display_name: str = ""
+    project_name: str = ""
+    vault_item_id: str | None = None
+    match_reason: str = ""
+    message: str = ""
+
+
+class WatcherStatus(BaseModel):
+    running: bool
+    downloads_dir: str
+    dir_exists: bool
+    poll_interval_sec: float
+    active_hints: list[WatcherHintRecord] = Field(default_factory=list)
+    recent_events: list[WatcherEvent] = Field(default_factory=list)
+    ingested_count: int = 0
+
+
+class WatcherToggleRequest(BaseModel):
+    enabled: bool
+
+
+class ModProfileRecord(BaseModel):
+    profile_id: str
+    name: str
+    description: str = ""
+    game_version: str = ""
+    total_mods: int = 0
+    enabled_mods: int = 0
+    is_active: bool = False
+    created_at: str = ""
+    updated_at: str = ""
+
+
+class ProfileCreateRequest(BaseModel):
+    name: str
+    description: str = ""
+    mode: str = "current"
+
+
+class ProfileApplyResult(BaseModel):
+    profile_id: str
+    name: str
+    applied_mods: int
+    enabled_mods: int
+    backup_path: str | None = None
+
+
+class OrphanCleanupRequest(BaseModel):
+    item_ids: list[str] | None = None
+    undeploy: bool = True
+    dry_run: bool = False
+
+
+class OrphanCleanupResult(BaseModel):
+    removed_count: int
+    freed_bytes: int
+    removed_items: list[str] = Field(default_factory=list)
+    skipped_referenced: list[str] = Field(default_factory=list)
+    dry_run: bool = False

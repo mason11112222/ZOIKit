@@ -16,6 +16,7 @@ from backend.curseforge import SOURCE_API, fallback_url
 from backend.db import Database
 from backend.models import (
     AppSettings,
+    CompatStatus,
     CurseForgeMeta,
     GhostLibraryEntry,
     HealthSummary,
@@ -86,6 +87,9 @@ PRESET_SOURCES: tuple[PresetSource, ...] = (
 class ModStateEntry:
     enabled: bool
     load_order: int
+    validated_game_version: str = ""
+    validated_mod_version: str = ""
+    validation_error: str = ""
 
 
 @dataclass(frozen=True)
@@ -135,6 +139,7 @@ class DiskModsScan:
     managed_projects: dict[int, str] = field(default_factory=dict)
     temp_remnants: list[str] = field(default_factory=list)
     unmanaged_paks: dict[str, str] = field(default_factory=dict)
+    game_version: str = ""
 
 
 @dataclass(frozen=True)
@@ -158,6 +163,7 @@ class ModIdentity:
     latest_file_name: str | None
     thumbnail_url: str | None
     cf_dependencies: list[int]
+    download_url: str | None = None
 
 
 @dataclass
@@ -634,9 +640,10 @@ def scan_local_assets(inzoi_docs: Path, preset_keys: Iterable[str]) -> tuple[set
     return textures, printer3d
 
 
-def parse_modstate(payload: Any) -> dict[str, ModStateEntry]:
+def parse_modstate_document(payload: Any) -> tuple[str, dict[str, ModStateEntry]]:
     if not isinstance(payload, dict):
-        return {}
+        return "", {}
+    game_version = _pick_text(payload, "GameVersion", "gameVersion")
     raw_mods = payload.get("Mods")
     entries = raw_mods if isinstance(raw_mods, dict) else payload
     state: dict[str, ModStateEntry] = {}
@@ -649,8 +656,25 @@ def parse_modstate(payload: Any) -> dict[str, ModStateEntry]:
         state[name] = ModStateEntry(
             enabled=_as_bool(_pick(canonical, "bEnable")),
             load_order=_as_int(_pick(canonical, "LoadOrder")) or 0,
+            validated_game_version=_pick_text(canonical, "ValidatedGameVersion", "validatedGameVersion"),
+            validated_mod_version=_pick_text(canonical, "ValidatedModVersion", "validatedModVersion"),
+            validation_error=_pick_text(canonical, "ValidationError", "validationError"),
         )
-    return state
+    return game_version, state
+
+
+def parse_modstate(payload: Any) -> dict[str, ModStateEntry]:
+    return parse_modstate_document(payload)[1]
+
+
+def compute_compat_status(game_version: str, state_entry: ModStateEntry | None) -> CompatStatus:
+    if state_entry is None:
+        return CompatStatus.unknown
+    if state_entry.validation_error:
+        return CompatStatus.validation_error
+    if game_version and state_entry.validated_game_version:
+        return CompatStatus.ok if state_entry.validated_game_version == game_version else CompatStatus.game_mismatch
+    return CompatStatus.unknown
 
 
 def find_project_name(directory: Path, depth: int = 2) -> str | None:
@@ -725,13 +749,15 @@ def scan_disk_mods(mods_root: Path, paks_mods_dir: Path) -> DiskModsScan:
     for pak in list_file_entries(paks_mods_dir):
         if pak.suffix.lower() == ".pak":
             unmanaged_paks.setdefault(pak.stem, str(pak))
+    game_version, state = parse_modstate_document(read_json_file(mods_root / MODDING_DIR / MODSTATE_FILENAME))
     return DiskModsScan(
-        state=parse_modstate(read_json_file(mods_root / MODDING_DIR / MODSTATE_FILENAME)),
+        state=state,
         unmanaged_dirs=unmanaged_dirs,
         managed_dirs=managed_dirs,
         managed_projects=managed_projects,
         temp_remnants=temp_remnants + group_temps,
         unmanaged_paks=unmanaged_paks,
+        game_version=game_version,
     )
 
 
@@ -819,6 +845,7 @@ def resolve_vault_items(
     inzoi_docs: Path,
     paks_mods_dir: Path,
     state: dict[str, ModStateEntry],
+    game_version: str = "",
 ) -> VaultScan:
     resolved: list[VaultItemRecord] = []
     for original in items:
@@ -830,6 +857,9 @@ def resolve_vault_items(
         if entry is not None:
             item.enabled = entry.enabled
             item.load_order = entry.load_order
+        item.compat_status = compute_compat_status(game_version, entry)
+        item.validated_game_version = entry.validated_game_version if entry else ""
+        item.validation_error = entry.validation_error if entry else ""
         resolved.append(item)
     return VaultScan(items=resolved)
 
@@ -881,6 +911,7 @@ def build_identity(ugc_id: int, agg: ModAggregate, cf_meta: CurseForgeMeta | Non
         latest_file_name=_as_str(cf_meta.latest_file_name) if cf_meta is not None else None,
         thumbnail_url=cf_meta.thumbnail_url if cf_meta is not None else None,
         cf_dependencies=list(cf_meta.dependencies) if cf_meta is not None else [],
+        download_url=cf_meta.download_url if (api and cf_meta.allow_mod_distribution is not False) else None,
     )
 
 
@@ -1111,6 +1142,9 @@ def save_mod_entry(
         enabled=state_entry.enabled if state_entry is not None else False,
         load_order=state_entry.load_order if state_entry is not None else 0,
         cf_url=identity.cf_url if identity is not None else None,
+        compat_status=compute_compat_status(disk.game_version, state_entry),
+        validated_game_version=state_entry.validated_game_version if state_entry else "",
+        validation_error=state_entry.validation_error if state_entry else "",
     )
 
 
@@ -1237,6 +1271,10 @@ def build_mod_record(
         elif state_entry is not None:
             record.enabled = state_entry.enabled
             record.load_order = state_entry.load_order
+        record.compat_status = compute_compat_status(disk.game_version, state_entry)
+        record.validated_game_version = state_entry.validated_game_version if state_entry else ""
+        record.validated_mod_version = state_entry.validated_mod_version if state_entry else ""
+        record.validation_error = state_entry.validation_error if state_entry else ""
         return record
     project_name = resolve_project_name(agg)
     state_entry = disk.state.get(project_name) if project_name else None
@@ -1264,6 +1302,11 @@ def build_mod_record(
         preset_ref_count=len(agg.preset_refs),
         cf_dependencies=list(identity.cf_dependencies),
         cfcore_status=status_by_ugc.get(agg.ugc_id),
+        download_url=identity.download_url,
+        compat_status=compute_compat_status(disk.game_version, state_entry),
+        validated_game_version=state_entry.validated_game_version if state_entry else "",
+        validated_mod_version=state_entry.validated_mod_version if state_entry else "",
+        validation_error=state_entry.validation_error if state_entry else "",
     )
 
 
@@ -1299,6 +1342,17 @@ def build_health(
         for name in preset.missing_3d:
             _add_unique(missing_3d, name)
     missing_cf = sum(1 for record in cf_records if not on_disk(record.presence))
+    compat_warning_count = sum(
+        1 for record in records if record.compat_status in (CompatStatus.game_mismatch, CompatStatus.validation_error)
+    )
+    orphan_vault_count = sum(1 for item in vault_items if not item.save_refs and not item.preset_refs)
+    direct_downloadable_missing_count = sum(
+        1
+        for record in cf_records
+        if not on_disk(record.presence)
+        and record.allow_mod_distribution is True
+        and bool(record.download_url)
+    )
     return HealthSummary(
         vault_total=len(vault_items),
         vault_deployed=sum(1 for item in vault_items if item.deployed),
@@ -1317,6 +1371,10 @@ def build_health(
         ghost_library_entries=list(library.ghost_entries),
         temp_remnants=list(disk.temp_remnants),
         cf_api_key_configured=cf_api_key_configured,
+        game_version=disk.game_version,
+        compat_warning_count=compat_warning_count,
+        orphan_vault_count=orphan_vault_count,
+        direct_downloadable_missing_count=direct_downloadable_missing_count,
     )
 
 
@@ -1344,7 +1402,7 @@ def scan(
     save_sources, main_save_id = scan_saves(inzoi_docs, settings.main_save_id)
     preset_docs = scan_presets(inzoi_docs)
     disk = scan_disk_mods(inzoi_docs / MODS_DIR, paks_mods_dir)
-    vault = resolve_vault_items(db.list_vault_items(), inzoi_docs, paks_mods_dir, disk.state)
+    vault = resolve_vault_items(db.list_vault_items(), inzoi_docs, paks_mods_dir, disk.state, disk.game_version)
     library = scan_cfcore_library(cfcore_dir)
     textures, printer3d = scan_local_assets(inzoi_docs, (preset.preset_key for preset in preset_docs))
     ugc_ids = collect_ugc_ids(save_sources, preset_docs, vault.items, disk)
