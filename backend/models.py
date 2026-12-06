@@ -1,8 +1,23 @@
 from __future__ import annotations
 
+import os
 from enum import StrEnum
+from pathlib import Path
 
 from pydantic import BaseModel, Field
+
+
+def _default_inzoi_docs() -> str:
+    return str(Path.home() / "Documents" / "inZOI")
+
+
+def _default_cfcore_dir() -> str:
+    local_app_data = os.environ.get("LOCALAPPDATA")
+    base = Path(local_app_data) if local_app_data else (Path.home() / "AppData" / "Local")
+    return str(base / "inZOI" / "User_data" / "88849")
+
+
+DEFAULT_PAKS_MODS_DIR = r"C:\Program Files (x86)\Steam\steamapps\common\inZOI\BlueClient\Content\Paks\~mods"
 
 
 class ModPresence(StrEnum):
@@ -47,13 +62,13 @@ class DownloadTaskState(StrEnum):
 
 
 class AppSettings(BaseModel):
-    inzoi_docs: str = r"C:\Users\ZMS\Documents\inZOI"
-    cfcore_dir: str = r"C:\Users\ZMS\AppData\Local\inZOI\User_data\88849"
-    paks_mods_dir: str = r"E:\SteamLibrary\steamapps\common\inZOI\BlueClient\Content\Paks\~mods"
+    inzoi_docs: str = Field(default_factory=_default_inzoi_docs)
+    cfcore_dir: str = Field(default_factory=_default_cfcore_dir)
+    paks_mods_dir: str = DEFAULT_PAKS_MODS_DIR
     vault_dir: str = ""
     deploy_mode: DeployMode = DeployMode.copy
     cf_api_key: str = ""
-    main_save_id: str = "20261203-094305"
+    main_save_id: str = ""
     downloads_dir: str = ""
     watcher_enabled: bool = False
     active_profile_id: str = ""
