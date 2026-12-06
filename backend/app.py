@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import re
 import threading
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import anyio
 import httpx
@@ -324,36 +326,69 @@ def _register_shell_routes(application: FastAPI, state: _AppState) -> None:
 
     @application.post("/api/canvas/check-dependencies", response_model=CanvasDependencyCheckResponse)
     def check_canvas_dependencies(request: CanvasDependencyCheckRequest) -> CanvasDependencyCheckResponse:
+        def normalize_slug(value: str | None) -> str | None:
+            return value.lower() if value and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9-]{0,255}", value) else None
+
+        def url_slug(url: str | None) -> str | None:
+            try:
+                return normalize_slug(urlsplit(url or "").path.rstrip("/").rsplit("/", 1)[-1])
+            except ValueError:
+                return None
+
         hints = {hint.ugc_id: hint for hint in reversed(request.hints)}
         ids = [
             ugc_id for ugc_id in dict.fromkeys([*request.ugc_ids, *(hint.ugc_id for hint in request.hints)])
-            if 0 < ugc_id <= 2**63 - 1
+            if ugc_id is not None and 0 < ugc_id <= 2**63 - 1
         ]
+        slug_hints = {}
+        for hint in request.hints:
+            if (hint.ugc_id is None or not 0 < hint.ugc_id <= 2**63 - 1) and (slug := normalize_slug(hint.slug)):
+                slug_hints.setdefault(slug, hint)
         result = CanvasDependencyCheckResponse(
-            canvas_id=request.canvas_id, canvas_url=request.canvas_url, title=request.title or "", total=len(ids)
+            canvas_id=request.canvas_id, canvas_url=request.canvas_url, title=request.title or ""
         )
-        if not ids:
+        if not ids and not slug_hints:
             return result
 
-        mods = {mod.ugc_id: mod for mod in state.current_snapshot().mods if mod.ugc_id is not None}
-        cache = state.db.get_cf_mods(ids)
-        fields = set(CanvasDependencyItem.model_fields) - {"ugc_id", "key", "website_url"}
-        for ugc_id in ids:
-            mod = mods.get(ugc_id)
-            meta = cache.get(ugc_id)
-            hint = hints.get(ugc_id)
+        snapshot_mods = state.current_snapshot().mods
+        mods = {mod.ugc_id: mod for mod in snapshot_mods if mod.ugc_id is not None}
+        cache = state.db.get_cf_mods(None if slug_hints else ids)
+        local_by_slug = {}
+        cache_by_slug = {}
+        if slug_hints:
+            for mod in snapshot_mods:
+                if (slug := url_slug(mod.cf_url)) in slug_hints:
+                    local_by_slug.setdefault(slug, mod)
+            for meta in cache.values():
+                if (slug := url_slug(meta.website_url)) in slug_hints:
+                    cache_by_slug.setdefault(slug, meta)
+
+        candidates = [(ugc_id, None, hints.get(ugc_id)) for ugc_id in ids]
+        candidates.extend((None, slug, hint) for slug, hint in slug_hints.items())
+        fields = set(CanvasDependencyItem.model_fields) - {"ugc_id", "slug", "key", "website_url"}
+        seen_keys = set()
+        for ugc_id, slug, hint in candidates:
+            mod = mods.get(ugc_id) if slug is None else local_by_slug.get(slug)
+            meta = cache.get(ugc_id) if slug is None else cache_by_slug.get(slug)
+            if ugc_id is None:
+                ugc_id = mod.ugc_id if mod else meta.ugc_id if meta else None
+            key = f"cf:{ugc_id}" if ugc_id is not None else mod.key if mod else f"cf-slug:{slug}"
+            if key in seen_keys:
+                continue
+            seen_keys.add(key)
             website_url = (
                 (mod.cf_url if mod else None)
                 or (meta.website_url if meta else None)
                 or (hint.url if hint else None)
-                or fallback_url(ugc_id)
+                or (fallback_url(ugc_id) if ugc_id is not None else f"https://www.curseforge.com/inzoi/search?search={slug}")
             )
             source = mod or meta
             values = source.model_dump(include=fields) if source else {}
             values.setdefault("presence", ModPresence.missing)
-            values.setdefault("name", (hint.name if hint else None) or f"CurseForge Mod #{ugc_id}")
+            values.setdefault("name", (hint.name if hint else None) or slug or f"CurseForge Mod #{ugc_id}")
             item = CanvasDependencyItem(
-                ugc_id=ugc_id, key=f"cf:{ugc_id}", website_url=website_url, **values
+                ugc_id=ugc_id, slug=slug or normalize_slug(hint.slug if hint else None),
+                key=key, website_url=website_url, **values
             )
             result.items.append(item)
             if item.presence in ON_DISK_PRESENCES:
@@ -365,6 +400,7 @@ def _register_shell_routes(application: FastAPI, state: _AppState) -> None:
                 result.vault_only_count += 1
             else:
                 result.missing_count += 1
+        result.total = len(result.items)
         return result
 
     @application.get("/api/presets/{preset_key:path}/thumbnail", response_class=FileResponse)

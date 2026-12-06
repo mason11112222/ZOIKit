@@ -126,11 +126,13 @@ export class CanvasViewManager {
     this.visible = false;
     this.loading = false;
     this.error = null;
+    this.zoomFactor = 1.0;
     this.lastBounds = { x: 0, y: 0, width: 0, height: 0 };
     this.cleanUa = '';
     this.webSession = null;
     this.dependencies = mergeDependencySnapshot(null, {});
     this.sniffToken = randomUUID();
+    this.sniffScript = buildMainWorldSnifferScript(this.sniffToken);
   }
 
   getDependencies() {
@@ -162,6 +164,12 @@ export class CanvasViewManager {
     this._updateDependencies(payload.dependencies.slice(0, 256));
   }
 
+  getSnifferScript(event) {
+    const contents = this.view?.webContents;
+    if (!contents || event.sender !== contents || event.senderFrame !== contents.mainFrame) return '';
+    return this.sniffScript;
+  }
+
   getState() {
     const webContents = this.view?.webContents;
     return {
@@ -172,6 +180,7 @@ export class CanvasViewManager {
       loading: this.loading,
       canGoBack: Boolean(webContents?.navigationHistory?.canGoBack?.() ?? webContents?.canGoBack?.()),
       canGoForward: Boolean(webContents?.navigationHistory?.canGoForward?.() ?? webContents?.canGoForward?.()),
+      zoomFactor: this.zoomFactor,
       error: this.error,
     };
   }
@@ -253,14 +262,31 @@ export class CanvasViewManager {
       this.loading = false;
       this._emitState();
     });
-    const sniffScript = buildMainWorldSnifferScript(this.sniffToken);
     const injectSniffer = (reset = false) => {
       this._updateDependencies([], reset);
       if (isInzoiUrl(view.webContents.getURL())) {
-        void view.webContents.executeJavaScript(sniffScript).catch(() => {});
+        void view.webContents.executeJavaScript(this.sniffScript).catch(() => {});
       }
     };
-    view.webContents.on('dom-ready', () => injectSniffer());
+    view.webContents.on('dom-ready', () => {
+      try {
+        view.webContents.setZoomFactor(this.zoomFactor);
+      } catch {}
+      injectSniffer();
+    });
+    view.webContents.on('before-input-event', (event, input) => {
+      if (!(input.control || input.meta) || input.type !== 'keyDown') return;
+      if (input.key === '=' || input.key === '+') {
+        event.preventDefault();
+        this.setZoomFactor(this.zoomFactor + 0.1);
+      } else if (input.key === '-' || input.key === '_') {
+        event.preventDefault();
+        this.setZoomFactor(this.zoomFactor - 0.1);
+      } else if (input.key === '0') {
+        event.preventDefault();
+        this.setZoomFactor(1.0);
+      }
+    });
     view.webContents.on('did-navigate', () => {
       injectSniffer(true);
       this._emitState();
@@ -386,6 +412,19 @@ export class CanvasViewManager {
     } catch (error) {
       this.logger?.warn?.('[canvas] reload failed:', error?.message || error);
     }
+    return this.getState();
+  }
+
+  setZoomFactor(factor) {
+    const num = Number(factor);
+    const clamped = Number.isFinite(num) ? Math.min(1.5, Math.max(0.5, num)) : 1.0;
+    this.zoomFactor = Math.round(clamped * 100) / 100;
+    try {
+      this.view?.webContents?.setZoomFactor(this.zoomFactor);
+    } catch (error) {
+      this.logger?.warn?.('[canvas] setZoomFactor failed:', error?.message || error);
+    }
+    this._emitState();
     return this.getState();
   }
 

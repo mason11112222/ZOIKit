@@ -1,5 +1,6 @@
 export interface CanvasDependencyItem {
-  ugc_id: number;
+  ugc_id: number | null;
+  slug?: string | null;
   key: string;
   name: string;
   author: string;

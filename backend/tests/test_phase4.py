@@ -97,3 +97,33 @@ def test_canvas_dependency_check_without_ids(client: TestClient) -> None:
         "canvas_id": None, "canvas_url": None, "title": "", "total": 0, "ready_count": 0,
         "disabled_count": 0, "vault_only_count": 0, "missing_count": 0, "items": [],
     }
+
+
+def test_canvas_dependency_check_matches_slugs(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    ctx = client.app.state.ctx
+    snapshot = ctx.current_snapshot()
+    base = "https://www.curseforge.com/inzoi/createzoi/"
+    local = ModRecord(
+        key="cf:41", ugc_id=41, name="Local skin", cf_url=base + "Star-Skin/?ref=canvas",
+        presence=ModPresence.unmanaged_only, enabled=True, project_name="LocalSkin",
+    )
+    monkeypatch.setattr(ctx, "current_snapshot", lambda: snapshot.model_copy(update={"mods": [local]}))
+    ctx.db.upsert_cf_mods([CurseForgeMeta(ugc_id=42, name="Cached skin", website_url=base + "cached-skin")])
+
+    response = client.post("/api/canvas/check-dependencies", json={"hints": [
+        {"slug": "STAR-SKIN"}, {"slug": "star-skin"}, {"slug": "cached-skin"},
+        {"slug": "new-skin", "name": "New skin"}, {}, {"slug": "invalid/path"},
+    ]})
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert (result["total"], result["ready_count"], result["missing_count"]) == (3, 1, 2)
+    installed, cached, missing = result["items"]
+    assert (installed["ugc_id"], installed["slug"], installed["presence"], installed["enabled"]) == (
+        41, "star-skin", "unmanaged_only", True,
+    )
+    assert installed["project_name"] == "LocalSkin"
+    assert (cached["ugc_id"], cached["name"], cached["presence"]) == (42, "Cached skin", "missing")
+    assert (missing["key"], missing["ugc_id"], missing["name"], missing["enabled"]) == (
+        "cf-slug:new-skin", None, "New skin", False,
+    )
+    assert missing["website_url"] == "https://www.curseforge.com/inzoi/search?search=new-skin"

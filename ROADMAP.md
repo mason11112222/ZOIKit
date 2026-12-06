@@ -4,7 +4,7 @@
 
 ---
 
-## 1. 已完成进度（Phase 1 – Phase 4 M4.4）
+## 1. 已完成进度（Phase 1 – Phase 4 M4.5）
 
 ### Phase 1（已完成）— MVP 闭环：本地扫描 + 缺失报告 + 安全库防删底座
 - `backend/scanner.py`：完成 Save `ModInfo.json`、Canvas `meta.json`（含 `_DeferredMod` / `MySites`）、`library.json`、`modstate.json`、`MyTextures`、`My3DPrinter`、托管/非托管目录及 `.pak` 的全景扫描与双向依赖图构建。
@@ -49,13 +49,17 @@
 - 通过 `zoikit:download:event` IPC 与 `window.desktopApi.downloads.onEvent` 推送下载进度与结果，前端 `App.tsx` 弹出 Toast（Canvas 页自动置顶，避免被原生 `WebContentsView` 遮挡）并在完成后自动刷新扫描数据。
 
 ### Phase 4 · M4.4（已完成）— Canvas 作品前置 Mod 实时嗅探 + 右侧「前置依赖伴随栏」
-- 后端新增 `POST /api/canvas/check-dependencies`（`backend/models.py`、`backend/app.py`）与 `backend/tests/test_phase4.py`，对照本地扫描快照与 CurseForge 缓存返回每个前置 Mod 的实时状态（已启用 / 未启用 / 安全库待部署 / 缺失）；
-- 新建 `electron/canvas-sniffer.mjs`、`electron/canvas-preload.cjs` 与 `electron/canvas-sniffer.test.mjs`（5 项 `node:test` 单测通过），在 `canvas.playinzoi.com` 作品页只读监听 `fetch` / `XMLHttpRequest` / `__NEXT_DATA__` 与 CurseForge 链接并经 `zoikit:canvas:dependencies` IPC 推送给前端；
-- 前端 `CanvasCommunityPage.tsx` 右侧落地 320px 可折叠「前置依赖伴随栏」，通过 `ResizeObserver` 联动 `WebContentsView` 边界避免遮挡，提供「一键补齐缺失前置」与「一键启用前置」。
+- 后端新增 `POST /api/canvas/check-dependencies`（`backend/models.py`、`backend/app.py`）与 `backend/tests/test_phase4.py`，支持按数字 `ugc_id` 与 CurseForge `slug`（如 `/inzoi/createzoi/<slug>`）对照本地扫描快照与 CurseForge 缓存返回每个前置 Mod 的实时状态（已启用 / 未启用 / 安全库待部署 / 缺失）；
+- 新建 `electron/canvas-sniffer.mjs`、`electron/canvas-preload.cjs` 与 `electron/canvas-sniffer.test.mjs`，支持全部多语言 `/<locale>/creation/gal-*` 真实作品页与 `*.krafton.com` API 响应，结合 `MutationObserver` 只读监听 `fetch` / `XMLHttpRequest` / `__NEXT_DATA__` 与 CurseForge 链接并经 `zoikit:canvas:dependencies` IPC 推送给前端；
+- 前端 `CanvasCommunityPage.tsx` 右侧落地 320px 可折叠「前置依赖伴随栏」（顶栏与面板标题栏双折叠入口），通过 `ResizeObserver` 联动 `WebContentsView` 边界避免遮挡，提供「一键补齐缺失前置」与「一键启用前置」。
+
+### Phase 4 · M4.5（已完成）— 本地「Canvas 预设」按需直达原帖 & 桌面端收尾验证
+- 在 `CanvasPresetsPage.tsx` 详情抽屉为 `gal-*` 预设新增「在内置 Canvas 打开原帖」（桌面模式自动切至「Canvas 社区」页并在 `WebContentsView` 中打开 `/creation/<preset_id>`，自动沿用用户当前 Canvas 语言前缀，默认 `zh-CN`；Web 模式回退外部浏览器打开）；
+- 全量验收通过：后端 `pytest` 25 passed、Electron 7 文件语法检查 + 15 项 `node:test` 全通过、前端 `tsc -b && vite build` 零错误。
 
 ---
 
-## 2. 后续演进路线与详细实现规格（Phase 4 M4.5 – Phase 5）
+## 2. 后续演进路线与详细实现规格（Phase 5）
 
 ### Phase 4 — Electron 独立桌面软件 + 内置 Canvas 社区标签页
 
@@ -85,7 +89,7 @@
    - 不侵入修改 Canvas 官网 DOM，而是在主界面右侧展开原生 React **「前置依赖伴随栏」**，实时显示已有/缺失清单并提供**「一键补齐全部缺失前置」**按钮。
 3. **本地 Canvas 预设按需直达原帖（替代批量抓取）**：
    - 因本地 `meta.json` 中的 `Author`（大量混搭预设写入 `UserCreated/Local`）和旧昵称快照不可靠，且 `canvas.playinzoi.com` 无公开 REST API，Web 模式下不在预设页展示易误导的作者/目录路径，也不做后台批量抓取；
-   - 在 Phase 4 具备持久登录态的内置「Canvas 社区」视图后，于本地「Canvas 预设」详情抽屉按需提供 **「尝试在内置 Canvas 打开原帖」** 按钮（仅在用户主动点击时跳转 `https://canvas.playinzoi.com/en-US/canvas/<gal-id>`），兼顾可溯源性与零风控风险。
+   - 在 Phase 4 具备持久登录态的内置「Canvas 社区」视图后，于本地「Canvas 预设」详情抽屉按需提供 **「在内置 Canvas 打开原帖」** 按钮（仅在用户主动点击时跳转 `https://canvas.playinzoi.com/<locale>/creation/<gal-id>`），兼顾可溯源性与零风控风险。
 
 #### 4.4 实施里程碑拆解（M4.1 – M4.5）
 依次交付 5 个可独立验收的里程碑，后续里程碑均以前序里程碑通过验收为前提：
@@ -113,7 +117,7 @@
    - 右侧 320px 可折叠「前置依赖伴随栏」提供「一键补齐缺失前置」与「一键启用前置」。
    - **验收**：打开已知缺前置的 Canvas 作品页，伴随栏准确列出缺失项并一键补齐启用。
 
-5. **M4.5 本地「Canvas 预设」按需直达原帖 & 桌面端收尾验证**
+5. **M4.5 本地「Canvas 预设」按需直达原帖 & 桌面端收尾验证（已完成）**
    - 在 `CanvasPresetsPage` 详情抽屉为 `gal-*` 预设提供「尝试在内置 Canvas 打开原帖」按钮；
    - 完善桌面端外链行为（外部链接走系统浏览器）、补充单元测试与 Web/桌面双模式验收。
    - **验收**：点击按钮能在内置 Canvas 打开对应作品页；外链不劫持主窗口；双模式测试全部通过。

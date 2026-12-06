@@ -33,11 +33,13 @@ export interface CanvasViewState {
   loading: boolean;
   canGoBack: boolean;
   canGoForward: boolean;
+  zoomFactor?: number;
   error: string | null;
 }
 
 export interface CanvasSniffedDependency {
-  ugcId: number;
+  ugcId: number | null;
+  slug?: string | null;
   name: string | null;
   url: string | null;
 }
@@ -64,6 +66,7 @@ export interface DesktopCanvasApi {
   goForward: () => Promise<CanvasViewState>;
   reload: () => Promise<CanvasViewState>;
   home: () => Promise<CanvasViewState>;
+  setZoomFactor?: (factor: number) => Promise<CanvasViewState>;
   getState: () => Promise<CanvasViewState>;
   onStateChange: (listener: (state: CanvasViewState) => void) => () => void;
   getDependencies?: () => Promise<CanvasSniffedState | null>;

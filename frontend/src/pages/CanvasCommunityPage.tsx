@@ -7,9 +7,11 @@ import {
   Home,
   Layers,
   Loader2,
+  Minus,
   Palette,
   PanelRightClose,
   PanelRightOpen,
+  Plus,
   RefreshCw,
   Sparkles,
 } from 'lucide-react';
@@ -25,6 +27,34 @@ import {
 import type { CanvasDependencyCheckResponse, CanvasDependencyItem, NavTab } from '../types';
 
 const CANVAS_HOME_URL = 'https://canvas.playinzoi.com';
+const CANVAS_ZOOM_STORAGE_KEY = 'zoikit:canvas:zoom';
+const CANVAS_ZOOM_MIN = 0.5;
+const CANVAS_ZOOM_MAX = 1.5;
+const CANVAS_ZOOM_STEP = 0.1;
+const CANVAS_AUTO_DESIGN_WIDTH = 1440;
+const CANVAS_AUTO_ZOOM_MIN = 0.6;
+const CANVAS_AUTO_ZOOM_MAX = 1.0;
+
+type CanvasZoomPreference = 'auto' | number;
+
+function computeAutoZoom(width: number): number {
+  if (!Number.isFinite(width) || width <= 0) return 1.0;
+  const raw = Math.min(CANVAS_AUTO_ZOOM_MAX, Math.max(CANVAS_AUTO_ZOOM_MIN, width / CANVAS_AUTO_DESIGN_WIDTH));
+  return Math.round(raw * 50) / 50; // 2% steps to avoid micro-jitter while dragging
+}
+
+function loadSavedCanvasZoom(): CanvasZoomPreference {
+  try {
+    const raw = window.localStorage.getItem(CANVAS_ZOOM_STORAGE_KEY);
+    if (!raw || raw === 'auto') return 'auto';
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed)) return 'auto';
+    return Math.round(Math.min(CANVAS_ZOOM_MAX, Math.max(CANVAS_ZOOM_MIN, parsed)) * 100) / 100;
+  } catch {
+    return 'auto';
+  }
+}
+
 const DEFAULT_VIEW_STATE: CanvasViewState = {
   attached: false,
   visible: false,
@@ -33,11 +63,14 @@ const DEFAULT_VIEW_STATE: CanvasViewState = {
   loading: false,
   canGoBack: false,
   canGoForward: false,
+  zoomFactor: 1.0,
   error: null,
 };
 
 interface CanvasCommunityPageProps {
   presetsCount: number;
+  pendingUrl?: string | null;
+  onConsumePendingUrl?: () => void;
   /** 页面内存在原生无法覆盖的弹窗（如 ConfirmDialog）时，隐藏内置视图。 */
   overlayBlocked?: boolean;
   onNavigate: (tab: NavTab) => void;
@@ -76,6 +109,8 @@ export function CanvasCommunityPage(props: CanvasCommunityPageProps) {
 function CanvasDesktopView({
   canvasApi,
   presetsCount,
+  pendingUrl,
+  onConsumePendingUrl,
   overlayBlocked,
   onNavigate,
   scanVersion,
@@ -95,7 +130,7 @@ function CanvasDesktopView({
   });
   const boundsRef = useRef<CanvasViewBounds>({ x: 0, y: 0, width: 0, height: 0 });
   const shownRef = useRef(false);
-  const shouldHide = Boolean(overlayBlocked || viewState.error);
+  const shouldHide = Boolean(overlayBlocked || (viewState.error && !pendingUrl));
   const shouldHideRef = useRef(shouldHide);
   const [sniffed, setSniffed] = useState<CanvasSniffedState | null>(null);
   const [checked, setChecked] = useState<{
@@ -149,8 +184,28 @@ function CanvasDesktopView({
   const displayUrl = viewState.url || CANVAS_HOME_URL;
   const canShow = !shouldHide && hostBounds.width > 0 && hostBounds.height > 0;
 
+  const [zoomPref, setZoomPref] = useState<CanvasZoomPreference>(() => loadSavedCanvasZoom());
+  const zoomPrefRef = useRef<CanvasZoomPreference>(zoomPref);
+  zoomPrefRef.current = zoomPref;
+  const lastAppliedZoomRef = useRef<number | null>(null);
+
   useEffect(() => {
-    const unsubscribe = canvasApi.onStateChange((state) => setViewState(state));
+    const unsubscribe = canvasApi.onStateChange((state) => {
+      setViewState(state);
+      // If user used Ctrl +/-/0 inside the WebContentsView, sync to manual preference.
+      if (
+        typeof state.zoomFactor === 'number' &&
+        Number.isFinite(state.zoomFactor) &&
+        lastAppliedZoomRef.current !== null &&
+        Math.abs(state.zoomFactor - lastAppliedZoomRef.current) > 0.005
+      ) {
+        lastAppliedZoomRef.current = state.zoomFactor;
+        setZoomPref(state.zoomFactor);
+        try {
+          window.localStorage.setItem(CANVAS_ZOOM_STORAGE_KEY, String(state.zoomFactor));
+        } catch {}
+      }
+    });
     void canvasApi
       .getState()
       .then((state) => setViewState(state))
@@ -163,6 +218,41 @@ function CanvasDesktopView({
       silence(canvasApi.hide());
     };
   }, [canvasApi]);
+
+  const effectiveZoom =
+    zoomPref === 'auto'
+      ? computeAutoZoom(hostBounds.width)
+      : zoomPref;
+
+  useEffect(() => {
+    if (!canvasApi.setZoomFactor || hostBounds.width <= 0) return;
+    if (lastAppliedZoomRef.current !== null && Math.abs(lastAppliedZoomRef.current - effectiveZoom) < 0.005) {
+      return;
+    }
+    lastAppliedZoomRef.current = effectiveZoom;
+    silence(canvasApi.setZoomFactor(effectiveZoom));
+  }, [canvasApi, effectiveZoom, hostBounds.width]);
+
+  const zoomFactor = typeof viewState.zoomFactor === 'number' ? viewState.zoomFactor : effectiveZoom;
+  const applyManualZoom = useCallback(
+    (next: number) => {
+      if (!canvasApi.setZoomFactor) return;
+      const clamped = Math.round(Math.min(CANVAS_ZOOM_MAX, Math.max(CANVAS_ZOOM_MIN, next)) * 100) / 100;
+      setZoomPref(clamped);
+      lastAppliedZoomRef.current = clamped;
+      try {
+        window.localStorage.setItem(CANVAS_ZOOM_STORAGE_KEY, String(clamped));
+      } catch {}
+      silence(canvasApi.setZoomFactor(clamped));
+    },
+    [canvasApi],
+  );
+  const enableAutoZoom = useCallback(() => {
+    setZoomPref('auto');
+    try {
+      window.localStorage.setItem(CANVAS_ZOOM_STORAGE_KEY, 'auto');
+    } catch {}
+  }, []);
 
   const measure = useCallback(() => {
     const host = hostRef.current;
@@ -216,13 +306,33 @@ function CanvasDesktopView({
     }
     if (hostBounds.width <= 0 || hostBounds.height <= 0) return;
 
+    const targetUrl = (() => {
+      if (!pendingUrl) return undefined;
+      try {
+        const current = new URL(viewState.url);
+        const target = new URL(pendingUrl);
+        if (current.hostname === 'canvas.playinzoi.com' && target.hostname === 'canvas.playinzoi.com') {
+          const locale = current.pathname.match(/^\/([a-z]{2,3}(?:-[a-z0-9]{2,4})?)(?:\/|$)/i)?.[1];
+          if (locale && /^\/zh-CN\/creation\//i.test(target.pathname)) {
+            target.pathname = target.pathname.replace(/^\/zh-CN\//i, `/${locale}/`);
+            return target.href;
+          }
+        }
+      } catch {
+        // ignore invalid URL
+      }
+      return pendingUrl;
+    })();
+
     if (shownRef.current) {
       silence(canvasApi.setBounds(hostBounds));
+      if (targetUrl) silence(canvasApi.navigate(targetUrl));
     } else {
       shownRef.current = true;
-      silence(canvasApi.show(hostBounds));
+      silence(canvasApi.show(hostBounds, targetUrl));
     }
-  }, [canvasApi, shouldHide, hostBounds.x, hostBounds.y, hostBounds.width, hostBounds.height]);
+    if (pendingUrl) onConsumePendingUrl?.();
+  }, [canvasApi, shouldHide, hostBounds, pendingUrl, onConsumePendingUrl, viewState.url]);
 
   return (
     <div className="h-full flex flex-col overflow-hidden bg-white">
@@ -283,6 +393,44 @@ function CanvasDesktopView({
           <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
           持久登录会话
         </span>
+
+        {canvasApi.setZoomFactor && (
+          <div
+            className="h-7 px-1 rounded-full bg-white border border-zinc-200/90 inline-flex items-center gap-0.5 shrink-0"
+            title="页面缩放（默认自适应窗口宽度，支持 Ctrl +/-/0 手动微调）"
+          >
+            <button
+              type="button"
+              onClick={() => applyManualZoom(zoomFactor - CANVAS_ZOOM_STEP)}
+              disabled={zoomFactor <= CANVAS_ZOOM_MIN}
+              title="缩小"
+              aria-label="缩小页面"
+              className="w-5 h-5 rounded-full inline-flex items-center justify-center text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 disabled:text-zinc-300 disabled:hover:bg-transparent transition-colors"
+            >
+              <Minus className="w-3 h-3" />
+            </button>
+            <button
+              type="button"
+              onClick={() => (zoomPref === 'auto' ? applyManualZoom(1.0) : enableAutoZoom())}
+              title={zoomPref === 'auto' ? '当前为自适应窗口缩放，点击切换 100%' : '点击恢复自适应窗口缩放'}
+              className={`px-1.5 text-[11px] font-medium tabular-nums transition-colors ${
+                zoomPref === 'auto' ? 'text-emerald-700 hover:text-emerald-800' : 'text-zinc-700 hover:text-zinc-900'
+              }`}
+            >
+              {zoomPref === 'auto' ? `自适应 ${Math.round(zoomFactor * 100)}%` : `${Math.round(zoomFactor * 100)}%`}
+            </button>
+            <button
+              type="button"
+              onClick={() => applyManualZoom(zoomFactor + CANVAS_ZOOM_STEP)}
+              disabled={zoomFactor >= CANVAS_ZOOM_MAX}
+              title="放大"
+              aria-label="放大页面"
+              className="w-5 h-5 rounded-full inline-flex items-center justify-center text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 disabled:text-zinc-300 disabled:hover:bg-transparent transition-colors"
+            >
+              <Plus className="w-3 h-3" />
+            </button>
+          </div>
+        )}
 
         <button
           type="button"
@@ -408,7 +556,9 @@ function CanvasDependencyPanel({
   onCollapse: () => void;
 }) {
   const items = result?.items ?? [];
-  const missing = items.filter((item) => item.presence === 'missing').map((item) => item.ugc_id);
+  const missing = items.flatMap((item) =>
+    item.presence === 'missing' && typeof item.ugc_id === 'number' ? [item.ugc_id] : [],
+  );
   const projects = items.flatMap((item) =>
     item.presence !== 'missing' && !item.enabled && item.project_name ? [item.project_name] : [],
   );

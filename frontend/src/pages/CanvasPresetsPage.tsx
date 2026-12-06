@@ -1,11 +1,13 @@
-import { Download, HelpCircle, ImageOff, Search, X } from 'lucide-react';
+import { Download, ExternalLink, Globe, HelpCircle, ImageOff, Search, X } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { PresetHealthBadge } from '../components/StatusBadge';
+import { getDesktopApi, openExternalUrl } from '../desktop';
 import type { ModRecord, PresetHealth, PresetRecord, ScanSnapshot } from '../types';
 
 interface CanvasPresetsPageProps {
   snapshot: ScanSnapshot;
   busyAction: string | null;
+  onOpenCanvasUrl: (url: string) => void;
   onStartDownloads: (modIds: number[]) => Promise<void>;
   onEnableOnlyPresetMods: (preset: PresetRecord) => Promise<void>;
 }
@@ -13,9 +15,11 @@ interface CanvasPresetsPageProps {
 export function CanvasPresetsPage({
   snapshot,
   busyAction,
+  onOpenCanvasUrl,
   onStartDownloads,
   onEnableOnlyPresetMods,
 }: CanvasPresetsPageProps) {
+  const hasCanvasView = Boolean(getDesktopApi()?.canvas);
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<'all' | 'appearance' | 'site'>('all');
   const [healthFilter, setHealthFilter] = useState<'all' | PresetHealth>('all');
@@ -317,7 +321,21 @@ export function CanvasPresetsPage({
                   </div>
                 )}
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                {/^gal-/i.test(selectedPreset.preset_id) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const url = `https://canvas.playinzoi.com/zh-CN/creation/${encodeURIComponent(selectedPreset.preset_id)}`;
+                      if (hasCanvasView) onOpenCanvasUrl(url);
+                      else void openExternalUrl(url);
+                    }}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-full border border-zinc-200/90 bg-white px-3.5 text-[12px] font-medium text-zinc-700 hover:border-zinc-300 hover:bg-zinc-50"
+                  >
+                    {hasCanvasView ? <Globe size={14} /> : <ExternalLink size={14} />}
+                    {hasCanvasView ? '在内置 Canvas 打开原帖' : '在 Canvas 打开原帖'}
+                  </button>
+                )}
                 {selectedPreset.missing_mod_ids.length > 0 && (
                   <button
                     type="button"

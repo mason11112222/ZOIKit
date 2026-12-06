@@ -12,7 +12,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BackendManager } from './backend-manager.mjs';
 import { CANVAS_PARTITION, CanvasViewManager } from './canvas-view.mjs';
-import { CANVAS_SNIFF_RAW_CHANNEL } from './canvas-sniffer.mjs';
+import { CANVAS_SNIFF_RAW_CHANNEL, CANVAS_SNIFF_SCRIPT_CHANNEL } from './canvas-sniffer.mjs';
 import { installDownloadInterceptor } from './download-interceptor.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -370,11 +370,15 @@ async function bootstrap() {
   ipcMain.handle('zoikit:canvas:go-forward', async () => canvasViewManager.goForward());
   ipcMain.handle('zoikit:canvas:reload', async () => canvasViewManager.reload());
   ipcMain.handle('zoikit:canvas:home', async () => canvasViewManager.home());
+  ipcMain.handle('zoikit:canvas:set-zoom', async (_event, factor) => canvasViewManager.setZoomFactor(factor));
   ipcMain.handle('zoikit:canvas:get-state', async () => canvasViewManager.getState());
   ipcMain.handle('zoikit:canvas:get-dependencies', (event) =>
     event.sender === win.webContents ? canvasViewManager?.getDependencies() : null
   );
   ipcMain.on(CANVAS_SNIFF_RAW_CHANNEL, (event, payload) => canvasViewManager?.acceptSniff(event, payload));
+  ipcMain.on(CANVAS_SNIFF_SCRIPT_CHANNEL, (event) => {
+    event.returnValue = canvasViewManager?.getSnifferScript(event) ?? '';
+  });
 
   const devUrl = (process.env.ZOIKIT_DEV_URL || '').trim();
   const targetUrl = devUrl || backendInfo.url;

@@ -49,6 +49,7 @@ interface PendingGuard {
 
 export function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('overview');
+  const [pendingCanvasUrl, setPendingCanvasUrl] = useState<string | null>(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
 
   const [snapshot, setSnapshot] = useState<ScanSnapshot | null>(null);
@@ -846,6 +847,8 @@ export function App() {
 
               {activeTab === 'canvas-community' && (
                 <CanvasCommunityPage
+                  pendingUrl={pendingCanvasUrl}
+                  onConsumePendingUrl={() => setPendingCanvasUrl(null)}
                   presetsCount={snapshot.health.total_presets}
                   overlayBlocked={hasGlobalOverlay}
                   onNavigate={setActiveTab}
@@ -888,6 +891,10 @@ export function App() {
 
               {activeTab === 'canvas-presets' && (
                 <CanvasPresetsPage
+                  onOpenCanvasUrl={(url) => {
+                    setPendingCanvasUrl(url);
+                    setActiveTab('canvas-community');
+                  }}
                   snapshot={snapshot}
                   busyAction={busyAction}
                   onStartDownloads={handleStartDownloads}

@@ -201,7 +201,8 @@ class ModRecord(BaseModel):
 
 
 class CanvasDependencyHint(BaseModel):
-    ugc_id: int
+    ugc_id: int | None = None
+    slug: str | None = None
     name: str | None = None
     url: str | None = None
 
@@ -215,7 +216,8 @@ class CanvasDependencyCheckRequest(BaseModel):
 
 
 class CanvasDependencyItem(BaseModel):
-    ugc_id: int
+    ugc_id: int | None = None
+    slug: str | None = None
     key: str
     name: str
     author: str = ""

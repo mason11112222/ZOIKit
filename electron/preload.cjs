@@ -23,6 +23,7 @@ contextBridge.exposeInMainWorld('desktopApi', Object.freeze({
     goForward: () => ipcRenderer.invoke('zoikit:canvas:go-forward'),
     reload: () => ipcRenderer.invoke('zoikit:canvas:reload'),
     home: () => ipcRenderer.invoke('zoikit:canvas:home'),
+    setZoomFactor: (factor) => ipcRenderer.invoke('zoikit:canvas:set-zoom', factor),
     getState: () => ipcRenderer.invoke('zoikit:canvas:get-state'),
     getDependencies: () => ipcRenderer.invoke('zoikit:canvas:get-dependencies'),
     onDependenciesChange: (listener) => {

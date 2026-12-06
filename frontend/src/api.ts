@@ -161,7 +161,7 @@ export function checkCanvasDependencies(
       canvas_id: state.canvasId,
       canvas_url: state.canvasUrl,
       title: state.title,
-      hints: state.dependencies.map(({ ugcId, name, url }) => ({ ugc_id: ugcId, name, url })),
+      hints: state.dependencies.map(({ ugcId, slug, name, url }) => ({ ugc_id: ugcId, slug, name, url })),
     }),
   });
 }
