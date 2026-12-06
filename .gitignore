@@ -36,6 +36,9 @@ GEMINI.md
 orca/
 .worktreeinclude
 orca.yaml
+start.bat
+start-desktop.bat
+ROADMAP.md
 
 # Release packaging artifacts
 packaging/build/
