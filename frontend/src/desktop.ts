@@ -55,6 +55,17 @@ export interface DesktopCanvasApi {
   onStateChange: (listener: (state: CanvasViewState) => void) => () => void;
 }
 
+export type DesktopDownloadEvent = { filename: string } & (
+  | { type: 'started' | 'ingesting' }
+  | { type: 'progress'; receivedBytes: number; totalBytes: number }
+  | { type: 'completed'; vaultItemId: string; projectName: string; displayName: string }
+  | { type: 'failed'; error: string }
+);
+
+export interface DesktopDownloadsApi {
+  readonly onEvent: (listener: (event: DesktopDownloadEvent) => void) => () => void;
+}
+
 /** 桌面端通过 contextBridge 暴露的最小化 IPC API。 */
 export interface DesktopApi {
   readonly isDesktop: true;
@@ -64,6 +75,7 @@ export interface DesktopApi {
   openExternal: (url: string) => Promise<void>;
   /** 内置 Canvas 视图桥；旧版 preload 可能未注入，调用处需安全判空。 */
   readonly canvas?: DesktopCanvasApi;
+  readonly downloads?: DesktopDownloadsApi;
 }
 
 declare global {

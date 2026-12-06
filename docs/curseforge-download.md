@@ -47,7 +47,7 @@ inZOI 深度集成 **CurseForge for Studios（CF4S）**，网页端部分模组�
 | 通道 | 适用场景 | 实现方式 |
 | :--- | :--- | :--- |
 | **通道 A：后端直链下载** | 允许第三方分发的 CurseForge Mod | `backend/downloader.py` 请求直链，自动对 `*.forgecdn.net` 附带 `x-api-key`，支持 `edge` → `mediafilez` 兜底并自动入库安全库 |
-| **通道 B：内置网页下载拦截** | 网页端可点击下载但 API 禁直链的 Mod、Canvas 网页或其他站点 `.zip`/`.pak` | Electron `will-download`（Phase 4 · M4.3）拦截下载，完成后直通安全库 |
+| **通道 B：内置网页下载拦截（已落地）** | 网页端可点击下载但 API 禁直链的 Mod、Canvas 网页或其他站点 `.zip`/`.pak` | `electron/download-interceptor.mjs` 已监听 `persist:inzoi-web` 会话的 `will-download`，仅将 `.zip`/`.pak` 落入临时目录，完成后直通 `POST /api/vault/ingest-upload` 备份至安全库（Phase 4 · M4.3 已完成） |
 | **通道 C：游戏内订阅 → 备份至安全库** | 网页端仅 Subscribe 且 CDN 返回 `403` 的 CF4S 锁定 Mod | 在游戏内订阅安装至 `Mods\88849\` 后，通过 ZOIKit「备份至安全库」接管并防清空部署 |
 
 ---

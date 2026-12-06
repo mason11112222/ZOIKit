@@ -4,7 +4,7 @@
 
 ---
 
-## 1. 已完成进度（Phase 1 – Phase 4 M4.2）
+## 1. 已完成进度（Phase 1 – Phase 4 M4.3）
 
 ### Phase 1（已完成）— MVP 闭环：本地扫描 + 缺失报告 + 安全库防删底座
 - `backend/scanner.py`：完成 Save `ModInfo.json`、Canvas `meta.json`（含 `_DeferredMod` / `MySites`）、`library.json`、`modstate.json`、`MyTextures`、`My3DPrinter`、托管/非托管目录及 `.pak` 的全景扫描与双向依赖图构建。
@@ -43,9 +43,14 @@
 - 前端 `App.tsx` 以 `ResizeObserver` 同步容器边界调用 `setBounds`，保证缩放窗口时视图与容器严格对齐；
 - 引入全局浮层遮挡保护：`App.tsx` 汇总 `launchModalOpen || pendingGuard !== null` 为 `hasGlobalOverlay`，切离 Canvas 社区页或任意全局确认弹窗开启时立即调用 `canvas.hide()`，原生视图绝不遮挡前端 UI。
 
+### Phase 4 · M4.3（已完成）— will-download 下载拦截直通安全库
+- 新建 `electron/download-interceptor.mjs` 与 `electron/download-interceptor.test.mjs`（8 项 `node:test` 单测通过，零真实下载与真实后端请求）；
+- 监听 `persist:inzoi-web` 会话的 `will-download`，仅拦截 `.zip` / `.pak` 下载并落入系统临时目录（`%TEMP%\zoikit-downloads`），完成后调用 `POST /api/vault/ingest-upload` 自动备份至安全库并防清空部署，无论成功失败均清理临时文件；
+- 通过 `zoikit:download:event` IPC 与 `window.desktopApi.downloads.onEvent` 推送下载进度与结果，前端 `App.tsx` 弹出 Toast（Canvas 页自动置顶，避免被原生 `WebContentsView` 遮挡）并在完成后自动刷新扫描数据。
+
 ---
 
-## 2. 后续演进路线与详细实现规格（Phase 4 M4.3 – Phase 5）
+## 2. 后续演进路线与详细实现规格（Phase 4 M4.4 – Phase 5）
 
 ### Phase 4 — Electron 独立桌面软件 + 内置 Canvas 社区标签页
 
@@ -92,7 +97,7 @@
    - 前端通过 `ResizeObserver` 同步调用 `setBounds`；全局任意 React 浮层（弹窗/抽屉/下拉）开启时自动隐藏原生视图，关闭后恢复。
    - **验收**：重启应用后 Canvas 仍保持登录；缩放窗口时视图与容器严格对齐；打开确认弹窗时视图不遮挡前端。
 
-3. **M4.3 `will-download` 下载拦截直通安全库**
+3. **M4.3 will-download 下载拦截直通安全库（已完成）**
    - 监听 `will-download`，拦截内置网页中的 `.zip` / `.pak` 下载，直通安全库入库并触发前端自动刷新；
    - 打通禁直链模组的下载流（下载完成后由本地 FastAPI 解压入库归位）。
    - **验收**：内置页面下载的 Mod 自动出现在「本地模组」与安全库中，无需手动拖入。
@@ -124,4 +129,5 @@
   - 使用 PyInstaller（目录模式 `onedir`）或 Windows 嵌入式 Python 打包 `backend/` 为侧车程序；
   - 使用 `electron-builder` 打包 `ZOIKit` NSIS 安装包或绿色免安装版；
   - 打包态默认数据路径（`data/`、`vault/`、配置）迁移至可写用户目录（如 `%APPDATA%\ZOIKit` 或便携模式同级目录），避免安装到 `Program Files` 触发权限错误；
+  - **CurseForge 商店 403 / 仅限订阅体验优化（待办）**：针对 CF4S 锁定第三方直链的 inZOI Mod，在「CurseForge 商店」与「缺失补齐」页提供「在内置网页打开订阅」（复用 `persist:inzoi-web` 持久登录态）及批量顺序打开订阅引导，并支持监听 `Mods\88849\` 新增后自动/一键备份至安全库；
   - 按需补充系统托盘常驻、CLO-SET Connect 深度集成等扩展特性。

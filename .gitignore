@@ -33,3 +33,4 @@ Gemini_Generated_Image_*.jpg
 backend/.env.local
 .orca-tmp/
 GEMINI.md
+orca/

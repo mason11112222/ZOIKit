@@ -126,6 +126,17 @@ export function App() {
     };
   }, [refreshAll]);
 
+  useEffect(() => getDesktopApi()?.downloads?.onEvent((ev) => {
+    if (ev.type === 'started') {
+      notify(`正在下载并备份至安全库：${ev.filename}`, 'info');
+    } else if (ev.type === 'completed') {
+      notify(`已自动备份至安全库并部署：${ev.displayName || ev.projectName || ev.filename}`, 'success');
+      void refreshAll(true).catch(() => {});
+    } else if (ev.type === 'failed') {
+      notify(`下载入库失败（${ev.filename}）：${ev.error || '未知错误'}`, 'error');
+    }
+  }), [notify, refreshAll]);
+
   // 定时轮询游戏运行状态
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -956,9 +967,8 @@ export function App() {
         }}
       />
 
-      {/* 底部轻量 Toast */}
       {toast && (
-        <div className="fixed bottom-5 right-5 z-50 flex items-center gap-2 px-4 py-2.5 rounded-full bg-zinc-900 text-white shadow-lg text-[13px] max-w-md">
+        <div className={`pointer-events-none fixed right-5 z-50 flex items-center gap-2 px-4 py-2.5 rounded-full bg-zinc-900 text-white shadow-lg text-[13px] max-w-md ${activeTab === 'canvas-community' && getDesktopApi()?.canvas ? 'top-3' : 'bottom-5'}`}>
           <ToastIcon tone={toast.tone} />
           <span className="truncate">{toast.message}</span>
         </div>

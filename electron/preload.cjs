@@ -6,6 +6,14 @@ contextBridge.exposeInMainWorld('desktopApi', Object.freeze({
   getAppInfo: () => ipcRenderer.invoke('zoikit:get-app-info'),
   getBackendUrl: () => ipcRenderer.invoke('zoikit:get-backend-url'),
   openExternal: (url) => ipcRenderer.invoke('zoikit:open-external', url),
+  downloads: Object.freeze({
+    onEvent: (listener) => {
+      if (typeof listener !== 'function') return () => {};
+      const handler = (_event, downloadEvent) => listener(downloadEvent);
+      ipcRenderer.on('zoikit:download:event', handler);
+      return () => ipcRenderer.removeListener('zoikit:download:event', handler);
+    },
+  }),
   canvas: Object.freeze({
     show: (bounds, url) => ipcRenderer.invoke('zoikit:canvas:show', bounds, url),
     hide: () => ipcRenderer.invoke('zoikit:canvas:hide'),

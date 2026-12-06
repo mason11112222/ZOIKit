@@ -6,12 +6,13 @@
  * - Exposes a minimal `window.desktopApi` bridge through preload.cjs.
  * - Guarantees the self-spawned backend process tree is killed on every exit path.
  */
-import { app, BrowserWindow, ipcMain, shell } from 'electron';
+import { app, BrowserWindow, ipcMain, session, shell } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BackendManager } from './backend-manager.mjs';
-import { CanvasViewManager } from './canvas-view.mjs';
+import { CANVAS_PARTITION, CanvasViewManager } from './canvas-view.mjs';
+import { installDownloadInterceptor } from './download-interceptor.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const projectRoot = path.resolve(__dirname, '..');
@@ -318,6 +319,15 @@ async function bootstrap() {
     }
     return;
   }
+
+  if (win.isDestroyed()) return;
+  const disposeDownloadInterceptor = installDownloadInterceptor({
+    webSession: session.fromPartition(CANVAS_PARTITION),
+    mainWindow: win,
+    backendUrl: backendInfo.url,
+    tempRootDir: path.join(app.getPath('temp'), 'zoikit-downloads'),
+  });
+  win.once('closed', disposeDownloadInterceptor);
 
   ipcMain.handle('zoikit:get-app-info', () => ({
     version,
