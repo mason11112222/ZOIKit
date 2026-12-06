@@ -19,6 +19,7 @@ from backend.config import (
     default_runtime_paths,
     load_settings,
     resolve_downloads_dir,
+    resolve_frontend_dist,
     resolve_vault_dir,
     to_public_settings,
     update_settings,
@@ -103,7 +104,7 @@ from backend.scanner import (
 from backend.vault import VaultManager, _clear_readonly, _is_safe_path_component, _remove_path
 from backend.watcher import DownloadsWatcher
 
-APP_VERSION = "0.3.0"
+APP_VERSION = "0.5.0"
 CORS_ALLOW_ORIGINS = (
     "http://127.0.0.1:5173",
     "http://localhost:5173",
@@ -290,13 +291,7 @@ class _AppState:
         self.cache.invalidate()
 
     def frontend_dist(self) -> Path | None:
-        dist = Path(self.paths.root_dir).joinpath(*FRONTEND_BUILD_DIR_PARTS)
-        try:
-            if dist.is_dir():
-                return dist
-        except OSError:
-            return None
-        return None
+        return resolve_frontend_dist(self.paths)
 
 
 def _resolve_static_file(dist: Path, relative: str) -> Path | None:

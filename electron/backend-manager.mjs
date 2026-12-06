@@ -19,9 +19,21 @@ function sleep(ms) {
 }
 
 export class BackendManager {
-  constructor({ projectRoot, defaultPort = 18849, logger = console } = {}) {
+  constructor({
+    projectRoot,
+    defaultPort = 18849,
+    packaged = false,
+    resourcesPath = '',
+    dataDir = '',
+    frontendDistDir = '',
+    logger = console,
+  } = {}) {
     this.projectRoot = projectRoot;
     this.defaultPort = defaultPort;
+    this.packaged = Boolean(packaged);
+    this.resourcesPath = resourcesPath;
+    this.dataDir = dataDir;
+    this.frontendDistDir = frontendDistDir;
     this.logger = logger;
     this.child = null;
     this.port = null;
@@ -92,6 +104,39 @@ export class BackendManager {
     return pythonExe;
   }
 
+  _resolveSpawnSpec(port) {
+    if (this.packaged) {
+      const binName = process.platform === 'win32' ? 'zoikit-backend.exe' : 'zoikit-backend';
+      const backendExe = path.join(this.resourcesPath, 'backend', binName);
+      if (!fs.existsSync(backendExe)) {
+        throw new Error(`未找到内置后端可执行文件：${backendExe}\n请重新下载或重新安装 ZOIKit。`);
+      }
+      return {
+        command: backendExe,
+        args: ['--host', '127.0.0.1', '--port', String(port)],
+        cwd: path.dirname(backendExe),
+      };
+    }
+
+    const pythonExe = this._resolvePython();
+    return {
+      command: pythonExe,
+      args: ['-m', 'uvicorn', 'backend.app:app', '--host', '127.0.0.1', '--port', String(port)],
+      cwd: this.projectRoot,
+    };
+  }
+
+  _buildSpawnEnv() {
+    const env = { ...process.env };
+    if (this.dataDir) {
+      env.ZOIKIT_DATA_DIR = this.dataDir;
+    }
+    if (this.frontendDistDir) {
+      env.ZOIKIT_FRONTEND_DIST = this.frontendDistDir;
+    }
+    return env;
+  }
+
   async start({ reuseExisting = true, readyTimeoutMs = 20000 } = {}) {
     if (reuseExisting && (await this.isHealthy(this.defaultPort))) {
       this.port = this.defaultPort;
@@ -102,23 +147,24 @@ export class BackendManager {
       return { url: `http://127.0.0.1:${this.port}`, port: this.port, managed: false };
     }
 
-    const pythonExe = this._resolvePython();
     const port = await this.findFreePort(this.defaultPort);
-    const args = ['-m', 'uvicorn', 'backend.app:app', '--host', '127.0.0.1', '--port', String(port)];
+    const { command, args, cwd } = this._resolveSpawnSpec(port);
+    const env = this._buildSpawnEnv();
 
     this.recentLogs = [];
     this.stopped = false;
-    this.logger.log(`[backend] 启动后端：${pythonExe} ${args.join(' ')} (cwd=${this.projectRoot})`);
+    this.logger.log(`[backend] 启动后端：${command} ${args.join(' ')} (cwd=${cwd})`);
 
     let child;
     try {
-      child = spawn(pythonExe, args, {
-        cwd: this.projectRoot,
+      child = spawn(command, args, {
+        cwd,
+        env,
         windowsHide: true,
         stdio: ['ignore', 'pipe', 'pipe'],
       });
     } catch (error) {
-      this.logger.error('[backend] 无法拉起 Python 后端进程。', error);
+      this.logger.error('[backend] 无法拉起后端进程。', error);
       throw new Error(`无法启动本地服务：${error?.message || error}`);
     }
 
@@ -166,7 +212,7 @@ export class BackendManager {
         : `本地服务在 ${Math.round(readyTimeoutMs / 1000)} 秒内未就绪（GET /api/health 未返回 status=ok）`;
     this.stopSync();
     throw new Error(
-      `${reason}。\n端口：${port}\nPython：${pythonExe}\n最近日志：\n${this._logSummary()}`
+      `${reason}。\n端口：${port}\n程序：${command}\n最近日志：\n${this._logSummary()}`
     );
   }
 

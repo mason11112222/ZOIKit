@@ -39,11 +39,38 @@ function escapeHtml(value) {
 }
 
 function resolveIconPath() {
+  const unpackedIcoPath = path.join(__dirname.replace('app.asar', 'app.asar.unpacked'), 'assets', 'icon.ico');
+  if (fs.existsSync(unpackedIcoPath)) return unpackedIcoPath;
   const icoPath = path.join(__dirname, 'assets', 'icon.ico');
   if (fs.existsSync(icoPath)) return icoPath;
   const pngPath = path.join(projectRoot, 'frontend', 'public', 'logo.png');
   if (fs.existsSync(pngPath)) return pngPath;
   return undefined;
+}
+
+function resolveDataDir() {
+  const envDir = (process.env.ZOIKIT_DATA_DIR || '').trim();
+  if (envDir) return path.resolve(envDir);
+  if (!app.isPackaged) return '';
+
+  const portableEnvDir = (process.env.PORTABLE_EXECUTABLE_DIR || '').trim();
+  if (portableEnvDir) {
+    return path.join(path.resolve(portableEnvDir), 'ZOIKitData');
+  }
+  const exeDir = path.dirname(process.execPath);
+  if (fs.existsSync(path.join(exeDir, 'portable.flag'))) {
+    return path.join(exeDir, 'ZOIKitData');
+  }
+  return app.getPath('userData');
+}
+
+function resolveFrontendDistDir() {
+  const envDist = (process.env.ZOIKIT_FRONTEND_DIST || '').trim();
+  if (envDist) return path.resolve(envDist);
+  if (app.isPackaged) {
+    return path.join(process.resourcesPath, 'frontend-dist');
+  }
+  return path.join(projectRoot, 'frontend', 'dist');
 }
 
 function htmlToDataUrl(html) {
@@ -304,14 +331,23 @@ async function bootstrap() {
     console.warn('[main] 无法读取 electron/package.json 版本号，回退到 app.getVersion():', error?.message);
   }
 
+  const dataDir = resolveDataDir();
+  const frontendDistDir = resolveFrontendDistDir();
+
   backendManager = new BackendManager({
     projectRoot,
     defaultPort: Number(process.env.ZOIKIT_PORT || 18849),
+    packaged: app.isPackaged,
+    resourcesPath: process.resourcesPath,
+    dataDir,
+    frontendDistDir,
   });
 
   let backendInfo;
   try {
-    backendInfo = await backendManager.start({ reuseExisting: process.env.ZOIKIT_FORCE_SPAWN !== '1' });
+    backendInfo = await backendManager.start({
+      reuseExisting: !app.isPackaged && process.env.ZOIKIT_FORCE_SPAWN !== '1',
+    });
   } catch (error) {
     console.error('[main] 本地服务启动失败:', error);
     const detail = [error?.message || String(error), '', '最近日志：', ...backendManager.recentLogs.slice(-20)].join('\n');
@@ -395,21 +431,19 @@ async function bootstrap() {
   if (win.isDestroyed()) return;
 
   if (!devUrl) {
-    const indexPath = path.join(projectRoot, 'frontend', 'dist', 'index.html');
+    const indexPath = path.join(frontendDistDir, 'index.html');
     if (!fs.existsSync(indexPath)) {
       const detail = [
         `未找到前端构建产物：${indexPath}`,
         '',
-        '请先生成前端静态产物：',
-        '  cd frontend',
-        '  pnpm run build',
-        '',
-        '或直接运行项目根目录的 start-desktop.bat（会自动完成构建）。',
+        app.isPackaged
+          ? '应用安装包文件不完整，请重新下载或重新安装 ZOIKit。'
+          : '请先在 frontend 目录执行 pnpm run build，或直接运行项目根目录的 start-desktop.bat。',
         '',
         `本地服务已启动：${backendInfo.url}`,
         `进程托管模式：${backendInfo.managed ? '自启动' : '复用现有'}`,
       ].join('\n');
-      await win.loadURL(buildErrorDataUrl('未找到前端构建产物 frontend/dist/index.html', detail));
+      await win.loadURL(buildErrorDataUrl('未找到前端构建产物 index.html', detail));
       return;
     }
   }

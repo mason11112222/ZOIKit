@@ -144,7 +144,7 @@ def test_vault_pak_toggle_moves_file_out_of_tilde_mods(
     client: TestClient,
     workspace: dict[str, Path],
 ) -> None:
-    assert client.get("/api/health").json()["version"] == APP_VERSION == "0.3.0"
+    assert client.get("/api/health").json()["version"] == APP_VERSION
 
     item = upload(client, f"{PAK_PROJECT}.pak", PAK_BYTES_A)
     item_id = item["item_id"]
@@ -508,7 +508,7 @@ def test_game_running_detection_and_launch_with_auto_restore(
     running_client = make_client(game_running_checker=lambda: True, game_launcher=launcher)
     assert running_client.get("/api/health").json() == {
         "status": "ok",
-        "version": "0.3.0",
+        "version": APP_VERSION,
         "game_running": True,
     }
     running_scan = running_client.get("/api/scan").json()

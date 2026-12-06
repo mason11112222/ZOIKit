@@ -1,16 +1,70 @@
 {
   "name": "zoikit-desktop",
-  "version": "0.4.0-alpha.1",
+  "version": "0.5.0",
   "private": true,
   "description": "ZOIKit standalone Electron desktop shell for inZOI mod & Canvas preset management",
+  "author": "ZOIKit Contributors",
   "type": "module",
   "main": "main.mjs",
   "scripts": {
     "start": "electron .",
-    "dev": "electron ."
+    "dev": "electron .",
+    "dist:dir": "electron-builder --win --x64 --dir",
+    "dist": "electron-builder --win --x64"
   },
   "devDependencies": {
-    "electron": "^35.0.0"
+    "electron": "^35.0.0",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "com.zoikit.desktop",
+    "productName": "ZOIKit",
+    "directories": {
+      "output": "../release"
+    },
+    "files": [
+      "*.mjs",
+      "*.cjs",
+      "package.json",
+      "assets/**",
+      "!**/*.test.mjs"
+    ],
+    "asar": true,
+    "asarUnpack": [
+      "assets/**",
+      "preload.cjs",
+      "canvas-preload.cjs"
+    ],
+    "extraResources": [
+      {
+        "from": "../packaging/dist/zoikit-backend",
+        "to": "backend"
+      },
+      {
+        "from": "../frontend/dist",
+        "to": "frontend-dist"
+      }
+    ],
+    "win": {
+      "icon": "assets/icon.ico",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "deleteAppDataOnUninstall": false,
+      "artifactName": "ZOIKit-${version}-win-x64-Setup.${ext}"
+    }
   },
   "license": "MIT"
 }

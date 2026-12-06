@@ -1,6 +1,0 @@
-﻿# 本地环境配置（不入库，新建 worktree 时自动复制）
-.env.local
-backend/.env.local
-
-# 本地 Antigravity 主控编排规则（不入库，仅本机 worktree 自动复用）
-GEMINI.md

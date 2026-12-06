@@ -22,7 +22,14 @@ class RuntimePaths:
 
 
 def default_runtime_paths(root_dir: Path | None = None) -> RuntimePaths:
-    root = Path(root_dir).resolve() if root_dir is not None else Path(__file__).resolve().parent.parent
+    if root_dir is not None:
+        root = Path(root_dir).resolve()
+    else:
+        env_data_dir = os.environ.get("ZOIKIT_DATA_DIR", "").strip()
+        if env_data_dir:
+            root = Path(env_data_dir).expanduser().resolve()
+        else:
+            root = Path(__file__).resolve().parent.parent
     data_dir = root / "data"
     return RuntimePaths(
         root_dir=root,
@@ -32,6 +39,21 @@ def default_runtime_paths(root_dir: Path | None = None) -> RuntimePaths:
         backups_dir=data_dir / "backups",
         default_vault_dir=root / "vault",
     )
+
+
+def resolve_frontend_dist(paths: RuntimePaths) -> Path | None:
+    env_dist = os.environ.get("ZOIKIT_FRONTEND_DIST", "").strip()
+    candidates: list[Path] = []
+    if env_dist:
+        candidates.append(Path(env_dist).expanduser().resolve())
+    candidates.append(Path(paths.root_dir) / "frontend" / "dist")
+    for candidate in candidates:
+        try:
+            if candidate.is_dir():
+                return candidate
+        except OSError:
+            continue
+    return None
 
 
 def load_settings(paths: RuntimePaths) -> AppSettings:
