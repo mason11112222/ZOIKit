@@ -23,6 +23,7 @@ from backend.config import (
 )
 from backend.curseforge import (
     CurseForgeProxyCache,
+    fallback_url,
     fetch_cf_categories,
     fetch_cf_mod_detail,
     search_cf_mods,
@@ -37,6 +38,9 @@ from backend.models import (
     BackupRecord,
     BackupRestoreRequest,
     BackupRestoreResult,
+    CanvasDependencyCheckRequest,
+    CanvasDependencyCheckResponse,
+    CanvasDependencyItem,
     CurseForgeCategoriesResponse,
     CurseForgeInstallRequest,
     CurseForgeModDetail,
@@ -52,6 +56,7 @@ from backend.models import (
     IngestLocalResult,
     LaunchGameRequest,
     LaunchGameResult,
+    ModPresence,
     ModProfileRecord,
     ModStateBatchRequest,
     ModStateBatchResult,
@@ -75,7 +80,12 @@ from backend.models import (
     WatcherToggleRequest,
 )
 from backend.profiles import ProfileManager, cleanup_orphan_vault_items
-from backend.scanner import collect_known_local_meta, resolve_preset_thumbnail, scan_workspace
+from backend.scanner import (
+    ON_DISK_PRESENCES,
+    collect_known_local_meta,
+    resolve_preset_thumbnail,
+    scan_workspace,
+)
 from backend.vault import VaultManager
 from backend.watcher import DownloadsWatcher
 
@@ -310,6 +320,51 @@ def _register_shell_routes(application: FastAPI, state: _AppState) -> None:
             transport=state.cf_transport,
         )
         state.invalidate()
+        return result
+
+    @application.post("/api/canvas/check-dependencies", response_model=CanvasDependencyCheckResponse)
+    def check_canvas_dependencies(request: CanvasDependencyCheckRequest) -> CanvasDependencyCheckResponse:
+        hints = {hint.ugc_id: hint for hint in reversed(request.hints)}
+        ids = [
+            ugc_id for ugc_id in dict.fromkeys([*request.ugc_ids, *(hint.ugc_id for hint in request.hints)])
+            if 0 < ugc_id <= 2**63 - 1
+        ]
+        result = CanvasDependencyCheckResponse(
+            canvas_id=request.canvas_id, canvas_url=request.canvas_url, title=request.title or "", total=len(ids)
+        )
+        if not ids:
+            return result
+
+        mods = {mod.ugc_id: mod for mod in state.current_snapshot().mods if mod.ugc_id is not None}
+        cache = state.db.get_cf_mods(ids)
+        fields = set(CanvasDependencyItem.model_fields) - {"ugc_id", "key", "website_url"}
+        for ugc_id in ids:
+            mod = mods.get(ugc_id)
+            meta = cache.get(ugc_id)
+            hint = hints.get(ugc_id)
+            website_url = (
+                (mod.cf_url if mod else None)
+                or (meta.website_url if meta else None)
+                or (hint.url if hint else None)
+                or fallback_url(ugc_id)
+            )
+            source = mod or meta
+            values = source.model_dump(include=fields) if source else {}
+            values.setdefault("presence", ModPresence.missing)
+            values.setdefault("name", (hint.name if hint else None) or f"CurseForge Mod #{ugc_id}")
+            item = CanvasDependencyItem(
+                ugc_id=ugc_id, key=f"cf:{ugc_id}", website_url=website_url, **values
+            )
+            result.items.append(item)
+            if item.presence in ON_DISK_PRESENCES:
+                if item.enabled:
+                    result.ready_count += 1
+                else:
+                    result.disabled_count += 1
+            elif item.presence == ModPresence.vault_only:
+                result.vault_only_count += 1
+            else:
+                result.missing_count += 1
         return result
 
     @application.get("/api/presets/{preset_key:path}/thumbnail", response_class=FileResponse)

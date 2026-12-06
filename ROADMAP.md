@@ -4,7 +4,7 @@
 
 ---
 
-## 1. 已完成进度（Phase 1 – Phase 4 M4.3）
+## 1. 已完成进度（Phase 1 – Phase 4 M4.4）
 
 ### Phase 1（已完成）— MVP 闭环：本地扫描 + 缺失报告 + 安全库防删底座
 - `backend/scanner.py`：完成 Save `ModInfo.json`、Canvas `meta.json`（含 `_DeferredMod` / `MySites`）、`library.json`、`modstate.json`、`MyTextures`、`My3DPrinter`、托管/非托管目录及 `.pak` 的全景扫描与双向依赖图构建。
@@ -48,9 +48,14 @@
 - 监听 `persist:inzoi-web` 会话的 `will-download`，仅拦截 `.zip` / `.pak` 下载并落入系统临时目录（`%TEMP%\zoikit-downloads`），完成后调用 `POST /api/vault/ingest-upload` 自动备份至安全库并防清空部署，无论成功失败均清理临时文件；
 - 通过 `zoikit:download:event` IPC 与 `window.desktopApi.downloads.onEvent` 推送下载进度与结果，前端 `App.tsx` 弹出 Toast（Canvas 页自动置顶，避免被原生 `WebContentsView` 遮挡）并在完成后自动刷新扫描数据。
 
+### Phase 4 · M4.4（已完成）— Canvas 作品前置 Mod 实时嗅探 + 右侧「前置依赖伴随栏」
+- 后端新增 `POST /api/canvas/check-dependencies`（`backend/models.py`、`backend/app.py`）与 `backend/tests/test_phase4.py`，对照本地扫描快照与 CurseForge 缓存返回每个前置 Mod 的实时状态（已启用 / 未启用 / 安全库待部署 / 缺失）；
+- 新建 `electron/canvas-sniffer.mjs`、`electron/canvas-preload.cjs` 与 `electron/canvas-sniffer.test.mjs`（5 项 `node:test` 单测通过），在 `canvas.playinzoi.com` 作品页只读监听 `fetch` / `XMLHttpRequest` / `__NEXT_DATA__` 与 CurseForge 链接并经 `zoikit:canvas:dependencies` IPC 推送给前端；
+- 前端 `CanvasCommunityPage.tsx` 右侧落地 320px 可折叠「前置依赖伴随栏」，通过 `ResizeObserver` 联动 `WebContentsView` 边界避免遮挡，提供「一键补齐缺失前置」与「一键启用前置」。
+
 ---
 
-## 2. 后续演进路线与详细实现规格（Phase 4 M4.4 – Phase 5）
+## 2. 后续演进路线与详细实现规格（Phase 4 M4.5 – Phase 5）
 
 ### Phase 4 — Electron 独立桌面软件 + 内置 Canvas 社区标签页
 
@@ -102,7 +107,7 @@
    - 打通禁直链模组的下载流（下载完成后由本地 FastAPI 解压入库归位）。
    - **验收**：内置页面下载的 Mod 自动出现在「本地模组」与安全库中，无需手动拖入。
 
-4. **M4.4 Canvas 作品前置 Mod 实时嗅探 + 右侧「前置依赖伴随栏」**
+4. **M4.4 Canvas 作品前置 Mod 实时嗅探 + 右侧「前置依赖伴随栏」（已完成）**
    - 后端新增 `POST /api/canvas/check-dependencies`，接收嗅探到的 `ugc_id` 列表并返回已有/缺失清单；
    - 在 M4.2 登录就绪后，先实测 1–2 个真实作品页的接口结构，再固化嗅探解析器与字段映射；
    - 右侧 320px 可折叠「前置依赖伴随栏」提供「一键补齐缺失前置」与「一键启用前置」。

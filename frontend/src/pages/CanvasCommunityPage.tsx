@@ -8,17 +8,21 @@ import {
   Layers,
   Loader2,
   Palette,
+  PanelRightClose,
+  PanelRightOpen,
   RefreshCw,
   Sparkles,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { checkCanvasDependencies } from '../api';
 import {
   openExternalUrl,
+  type CanvasSniffedState,
   type CanvasViewBounds,
   type CanvasViewState,
   type DesktopCanvasApi,
 } from '../desktop';
-import type { NavTab } from '../types';
+import type { CanvasDependencyCheckResponse, CanvasDependencyItem, NavTab } from '../types';
 
 const CANVAS_HOME_URL = 'https://canvas.playinzoi.com';
 const DEFAULT_VIEW_STATE: CanvasViewState = {
@@ -37,6 +41,11 @@ interface CanvasCommunityPageProps {
   /** 页面内存在原生无法覆盖的弹窗（如 ConfirmDialog）时，隐藏内置视图。 */
   overlayBlocked?: boolean;
   onNavigate: (tab: NavTab) => void;
+  scanVersion: number;
+  actionBusy: boolean;
+  downloadRunning: boolean;
+  onDownloadMissing: (ids: number[]) => Promise<void>;
+  onEnableAndDeploy: (projectNames: string[], hasVaultOnly: boolean) => Promise<void>;
 }
 
 /** 桌面端 IPC 失败时静默吞掉，避免未处理的 Promise rejection。 */
@@ -54,21 +63,12 @@ function useCanvasApi(): DesktopCanvasApi | null {
   }, []);
 }
 
-export function CanvasCommunityPage({
-  presetsCount,
-  overlayBlocked = false,
-  onNavigate,
-}: CanvasCommunityPageProps) {
+export function CanvasCommunityPage(props: CanvasCommunityPageProps) {
   const canvasApi = useCanvasApi();
   return canvasApi ? (
-    <CanvasDesktopView
-      canvasApi={canvasApi}
-      presetsCount={presetsCount}
-      overlayBlocked={overlayBlocked}
-      onNavigate={onNavigate}
-    />
+    <CanvasDesktopView canvasApi={canvasApi} {...props} />
   ) : (
-    <CanvasWebGuide presetsCount={presetsCount} onNavigate={onNavigate} />
+    <CanvasWebGuide presetsCount={props.presetsCount} onNavigate={props.onNavigate} />
   );
 }
 
@@ -78,6 +78,11 @@ function CanvasDesktopView({
   presetsCount,
   overlayBlocked,
   onNavigate,
+  scanVersion,
+  actionBusy,
+  downloadRunning,
+  onDownloadMissing,
+  onEnableAndDeploy,
 }: CanvasCommunityPageProps & { canvasApi: DesktopCanvasApi }) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const [viewState, setViewState] = useState<CanvasViewState>(DEFAULT_VIEW_STATE);
@@ -92,6 +97,54 @@ function CanvasDesktopView({
   const shownRef = useRef(false);
   const shouldHide = Boolean(overlayBlocked || viewState.error);
   const shouldHideRef = useRef(shouldHide);
+  const [sniffed, setSniffed] = useState<CanvasSniffedState | null>(null);
+  const [checked, setChecked] = useState<{
+    source: CanvasSniffedState;
+    version: number;
+    result?: CanvasDependencyCheckResponse;
+    error?: string;
+  } | null>(null);
+  const [panelChoices, setPanelChoices] = useState<Record<string, boolean>>({});
+  const canvasId = sniffed?.canvasId ?? null;
+  const panelKey = canvasId ?? '';
+  const total = sniffed?.dependencies.length ?? 0;
+  const check = checked?.source === sniffed ? checked : null;
+  const result = check?.result;
+  const panelOpen = panelChoices[panelKey] ?? Boolean(canvasId && total);
+  const pending = Boolean(canvasId && (!check || check.version !== scanVersion));
+
+  useEffect(() => {
+    let live = true;
+    let pushed = false;
+    const unsubscribe = canvasApi.onDependenciesChange?.((state) => {
+      pushed = true;
+      setSniffed(state);
+    });
+    void canvasApi.getDependencies?.().then((state) => {
+      if (live && !pushed) setSniffed(state);
+    }).catch(() => undefined);
+    return () => {
+      live = false;
+      unsubscribe?.();
+    };
+  }, [canvasApi]);
+
+  useEffect(() => {
+    if (!sniffed?.canvasId) return;
+    const controller = new AbortController();
+    void checkCanvasDependencies(sniffed, controller.signal).then((result) => {
+      if (!controller.signal.aborted) setChecked({ source: sniffed, version: scanVersion, result });
+    }).catch((error) => {
+      if (!controller.signal.aborted) {
+        setChecked({
+          source: sniffed,
+          version: scanVersion,
+          error: error instanceof Error ? error.message : '检查前置依赖失败',
+        });
+      }
+    });
+    return () => controller.abort();
+  }, [sniffed, scanVersion]);
 
   const displayUrl = viewState.url || CANVAS_HOME_URL;
   const canShow = !shouldHide && hostBounds.width > 0 && hostBounds.height > 0;
@@ -247,10 +300,32 @@ function CanvasDesktopView({
         >
           本地预设 ({presetsCount})
         </button>
+        {canvasApi.onDependenciesChange && (
+          <button
+            type="button"
+            aria-expanded={panelOpen}
+            aria-controls={panelOpen ? 'canvas-dependencies' : undefined}
+            title={panelOpen ? '收起前置依赖栏' : '展开前置依赖栏'}
+            onClick={() => setPanelChoices((choices) => ({ ...choices, [panelKey]: !panelOpen }))}
+            className={`flex h-7 shrink-0 items-center gap-1.5 rounded-full border px-3 text-[11px] font-medium transition-colors ${panelOpen ? 'border-zinc-300 bg-zinc-100 text-zinc-900 hover:bg-zinc-200/70' : 'border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50'}`}
+          >
+            {panelOpen ? <PanelRightClose className="h-3.5 w-3.5" /> : <PanelRightOpen className="h-3.5 w-3.5" />}
+            前置依赖
+            {total > 0 && (
+              <span
+                title={result ? '缺失 / 总数' : '已检测到的前置总数'}
+                className={`rounded-full px-1.5 tabular-nums ${result?.missing_count ? 'bg-rose-50 text-rose-600' : 'bg-zinc-200/60 text-zinc-600'}`}
+              >
+                {result ? `${result.missing_count}/${total}` : total}
+              </span>
+            )}
+          </button>
+        )}
       </div>
 
       {/* 内置视图宿主区（原生 WebContentsView 覆盖于此区域） */}
-      <div ref={hostRef} className="flex-1 relative min-h-0 bg-[#FAFAFA]">
+      <div className="flex min-h-0 flex-1">
+      <div ref={hostRef} className="flex-1 relative min-w-0 min-h-0 bg-[#FAFAFA]">
         {overlayBlocked ? (
           <div className="absolute inset-0 flex items-center justify-center px-6">
             <div className="flex items-center gap-2 text-[12px] text-zinc-500">
@@ -295,8 +370,155 @@ function CanvasDesktopView({
           </div>
         ) : null}
       </div>
+      {panelOpen && (
+        <CanvasDependencyPanel
+          sniffed={sniffed}
+          result={result}
+          pending={pending}
+          error={check?.error}
+          actionBusy={actionBusy}
+          downloadRunning={downloadRunning}
+          onCollapse={() => setPanelChoices((choices) => ({ ...choices, [panelKey]: false }))}
+          onDownloadMissing={onDownloadMissing}
+          onEnableAndDeploy={onEnableAndDeploy}
+        />
+      )}
+      </div>
     </div>
   );
+}
+
+const DEPENDENCY_BUTTON = 'h-8 rounded-full border border-zinc-200 bg-white px-3 text-xs font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-50';
+
+function CanvasDependencyPanel({
+  sniffed,
+  result,
+  pending,
+  error,
+  actionBusy,
+  downloadRunning,
+  onCollapse,
+  onDownloadMissing,
+  onEnableAndDeploy,
+}: Pick<CanvasCommunityPageProps, 'actionBusy' | 'downloadRunning' | 'onDownloadMissing' | 'onEnableAndDeploy'> & {
+  sniffed: CanvasSniffedState | null;
+  result: CanvasDependencyCheckResponse | undefined;
+  pending: boolean;
+  error?: string;
+  onCollapse: () => void;
+}) {
+  const items = result?.items ?? [];
+  const missing = items.filter((item) => item.presence === 'missing').map((item) => item.ugc_id);
+  const projects = items.flatMap((item) =>
+    item.presence !== 'missing' && !item.enabled && item.project_name ? [item.project_name] : [],
+  );
+  const hasVaultOnly = Boolean(result?.vault_only_count);
+  const counts = result ? [
+    ['已就绪', result.ready_count],
+    ['未启用', result.disabled_count],
+    ['安全库待部署', result.vault_only_count],
+    ['缺失', result.missing_count],
+  ] as const : [];
+
+  return (
+    <aside id="canvas-dependencies" aria-label="前置依赖" className="flex w-[320px] shrink-0 flex-col border-l border-zinc-200 bg-[#FAFAFA]">
+      <header className="border-b border-zinc-200 px-4 py-3">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-sm font-semibold text-zinc-900">前置依赖</h2>
+          <button
+            type="button"
+            onClick={onCollapse}
+            title="收起前置依赖栏"
+            aria-label="收起前置依赖栏"
+            className="inline-flex h-7 items-center gap-1 rounded-full border border-zinc-200 bg-white px-2.5 text-[11px] font-medium text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 transition-colors"
+          >
+            <PanelRightClose className="h-3.5 w-3.5" />
+            收起
+          </button>
+        </div>
+        {sniffed?.canvasId && (
+          <div className="mt-1 break-words text-xs text-zinc-600">{sniffed.title || sniffed.canvasId}</div>
+        )}
+        {result && (
+          <dl className="mt-3 grid grid-cols-2 gap-x-3 gap-y-1.5 text-xs text-zinc-600">
+            {counts.map(([label, count]) => (
+              <div key={label} className="flex justify-between gap-2">
+                <dt>{label}</dt>
+                <dd className="font-medium tabular-nums text-zinc-900">{count}</dd>
+              </div>
+            ))}
+          </dl>
+        )}
+      </header>
+      <div className="min-h-0 flex-1 space-y-2 overflow-y-auto px-3 py-3">
+        {pending && <p role="status" className="text-xs text-zinc-500">正在检查前置依赖…</p>}
+        {!pending && error && <p role="alert" className="break-words text-xs text-rose-600">{error}</p>}
+        {!pending && !error && items.length === 0 && (
+          <p className="text-xs text-zinc-500">
+            {sniffed?.canvasId ? '暂未检测到前置模组。' : '打开 Canvas 作品查看前置依赖。'}
+          </p>
+        )}
+        {items.map((item) => (
+          <article key={item.key} className="rounded-xl border border-zinc-200 bg-white p-3">
+            <h3 className="break-words text-sm font-medium text-zinc-900">{item.name}</h3>
+            <div className="mt-2 flex items-center justify-between gap-2">
+              <DependencyStatus item={item} />
+              {item.presence === 'vault_only' || (item.presence !== 'missing' && !item.enabled && item.project_name) ? (
+                <button
+                  type="button"
+                  disabled={pending || actionBusy}
+                  className={DEPENDENCY_BUTTON}
+                  onClick={() => silence(onEnableAndDeploy(
+                    !item.enabled && item.project_name ? [item.project_name] : [],
+                    item.presence === 'vault_only',
+                  ))}
+                >启用</button>
+              ) : (
+                <button type="button" className={DEPENDENCY_BUTTON} onClick={() => silence(openExternalUrl(item.website_url))}>
+                  打开网页
+                </button>
+              )}
+            </div>
+          </article>
+        ))}
+      </div>
+      {(missing.length > 0 || projects.length > 0 || hasVaultOnly) && (
+        <footer className="grid gap-2 border-t border-zinc-200 bg-white p-3">
+          {missing.length > 0 && (
+            <button
+              type="button"
+              disabled={pending || actionBusy || downloadRunning}
+              onClick={() => silence(onDownloadMissing(missing))}
+              className="h-8 rounded-full bg-zinc-900 px-4 text-xs font-medium text-white hover:bg-zinc-800 disabled:opacity-50"
+            >一键补齐缺失前置</button>
+          )}
+          {(projects.length > 0 || hasVaultOnly) && (
+            <button
+              type="button"
+              disabled={pending || actionBusy}
+              onClick={() => silence(onEnableAndDeploy([...new Set(projects)], hasVaultOnly))}
+              className={DEPENDENCY_BUTTON}
+            >一键启用前置</button>
+          )}
+        </footer>
+      )}
+    </aside>
+  );
+}
+
+function DependencyStatus({ item }: { item: CanvasDependencyItem }) {
+  let label = '未启用';
+  let color = 'bg-amber-50 text-amber-700';
+  if (item.presence === 'missing') {
+    label = '缺失';
+    color = 'bg-rose-50 text-rose-600';
+  } else if (item.presence === 'vault_only') {
+    label = '安全库待部署';
+  } else if (item.enabled) {
+    label = '已就绪';
+    color = 'bg-emerald-50 text-emerald-700';
+  }
+  return <span className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${color}`}>{label}</span>;
 }
 
 /** Web 浏览器模式：保留原有引导卡片，100% 向后兼容。 */

@@ -1,3 +1,31 @@
+export interface CanvasDependencyItem {
+  ugc_id: number;
+  key: string;
+  name: string;
+  author: string;
+  thumbnail_url: string | null;
+  website_url: string;
+  presence: ModPresence;
+  enabled: boolean;
+  project_name: string | null;
+  vault_item_id: string | null;
+  disk_path: string | null;
+  allow_mod_distribution: boolean | null;
+  download_url: string | null;
+}
+
+export interface CanvasDependencyCheckResponse {
+  canvas_id: string | null;
+  canvas_url: string | null;
+  title: string;
+  total: number;
+  ready_count: number;
+  disabled_count: number;
+  vault_only_count: number;
+  missing_count: number;
+  items: CanvasDependencyItem[];
+}
+
 export type ModPresence =
   | 'vault_deployed'
   | 'vault_only'

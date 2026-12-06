@@ -52,6 +52,7 @@ export function App() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
 
   const [snapshot, setSnapshot] = useState<ScanSnapshot | null>(null);
+  const [scanVersion, setScanVersion] = useState(0);
   const [settings, setSettings] = useState<SettingsPublic | null>(null);
   const [profiles, setProfiles] = useState<ModProfileRecord[]>([]);
   const [backups, setBackups] = useState<BackupRecord[]>([]);
@@ -96,6 +97,7 @@ export function App() {
       api.getWatcherStatus(),
     ]);
     setSnapshot(scanRes);
+    setScanVersion((version) => version + 1);
     setGameRunning(Boolean(scanRes.game_running || scanRes.health.game_running));
     setSettings(settingsRes);
     setProfiles(profilesRes);
@@ -486,9 +488,13 @@ export function App() {
     );
   };
 
-  const handleStartDownloads = async (modIds?: number[]) => {
+  const handleStartDownloads = async (modIds?: number[], syncMetadata = false) => {
     setBusyAction('download');
     try {
+      if (syncMetadata && modIds?.length && settings?.cf_api_key_configured) {
+        const sync = await api.syncCurseForge(modIds);
+        if (sync.error) notify(sync.error, 'info');
+      }
       const batch = await api.startDownloads(modIds, settings?.download_concurrency ?? 4);
       setDownloadStatus({ running: batch.running, batch });
       prevDownloadRunningRef.current = batch.running;
@@ -502,6 +508,36 @@ export function App() {
     } finally {
       setBusyAction(null);
     }
+  };
+
+  const handleEnableCanvasDependencies = async (projectNames: string[], hasVaultOnly: boolean) => {
+    await runGuardedWrite('canvas-dependencies', '启用 Canvas 前置模组', '将部署或启用前置模组', async () => {
+      let restored = 0;
+      let enabled = 0;
+      try {
+        if (hasVaultOnly) restored = (await api.restoreVault()).restored_count;
+        if (projectNames.length) {
+          const items = projectNames.map((project_name) => ({ project_name, enabled: true }));
+          const updated = await api.updateModStatesBatch(items);
+          enabled = updated.updated_count;
+          const vaultOnlyProjects = new Set(snapshot?.mods
+            .filter((mod) => mod.presence === 'vault_only')
+            .map((mod) => mod.project_name));
+          // 修复只部署已启用的条目，刚启用的目录型模组需要再部署。
+          if (hasVaultOnly && updated.items.some((item) =>
+            item.kind === 'mod_dir' && vaultOnlyProjects.has(item.project_name),
+          )) {
+            restored += (await api.restoreVault()).restored_count;
+          }
+        }
+      } finally {
+        await refreshAll(true);
+      }
+      notify(
+        restored || enabled ? `已修复 ${restored} 项部署，已启用 ${enabled} 项模组` : '当前未能部署前置模组',
+        restored || enabled ? 'success' : 'info',
+      );
+    });
   };
 
   const handleToggleWatcher = async (enabled: boolean) => {
@@ -813,6 +849,11 @@ export function App() {
                   presetsCount={snapshot.health.total_presets}
                   overlayBlocked={hasGlobalOverlay}
                   onNavigate={setActiveTab}
+                  scanVersion={scanVersion}
+                  actionBusy={Boolean(busyAction)}
+                  downloadRunning={Boolean(downloadStatus?.running)}
+                  onDownloadMissing={(ids) => handleStartDownloads(ids, true)}
+                  onEnableAndDeploy={handleEnableCanvasDependencies}
                 />
               )}
 

@@ -36,6 +36,19 @@ export interface CanvasViewState {
   error: string | null;
 }
 
+export interface CanvasSniffedDependency {
+  ugcId: number;
+  name: string | null;
+  url: string | null;
+}
+
+export interface CanvasSniffedState {
+  canvasId: string | null;
+  canvasUrl: string | null;
+  title: string;
+  dependencies: CanvasSniffedDependency[];
+}
+
 /**
  * 内置 Canvas 视图控制 API，与 `electron/preload.cjs` 的 `zoikit:canvas:*` 通道一一对应。
  *
@@ -53,6 +66,8 @@ export interface DesktopCanvasApi {
   home: () => Promise<CanvasViewState>;
   getState: () => Promise<CanvasViewState>;
   onStateChange: (listener: (state: CanvasViewState) => void) => () => void;
+  getDependencies?: () => Promise<CanvasSniffedState | null>;
+  onDependenciesChange?: (listener: (state: CanvasSniffedState) => void) => () => void;
 }
 
 export type DesktopDownloadEvent = { filename: string } & (

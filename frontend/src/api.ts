@@ -1,6 +1,8 @@
+import type { CanvasSniffedState } from './desktop';
 import type {
   BackupRecord,
   BackupRestoreResult,
+  CanvasDependencyCheckResponse,
   CurseForgeCategoriesResponse,
   CurseForgeModDetail,
   CurseForgeSearchResponse,
@@ -146,6 +148,22 @@ export function getSettings(): Promise<SettingsPublic> {
 
 export function updateSettings(patch: SettingsUpdate): Promise<SettingsPublic> {
   return request<SettingsPublic>('/api/settings', { method: 'PUT', ...jsonBody(patch) });
+}
+
+export function checkCanvasDependencies(
+  state: CanvasSniffedState,
+  signal?: AbortSignal,
+): Promise<CanvasDependencyCheckResponse> {
+  return request<CanvasDependencyCheckResponse>('/api/canvas/check-dependencies', {
+    method: 'POST',
+    signal,
+    ...jsonBody({
+      canvas_id: state.canvasId,
+      canvas_url: state.canvasUrl,
+      title: state.title,
+      hints: state.dependencies.map(({ ugcId, name, url }) => ({ ugc_id: ugcId, name, url })),
+    }),
+  });
 }
 
 export function syncCurseForge(

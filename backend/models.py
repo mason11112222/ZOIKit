@@ -200,6 +200,48 @@ class ModRecord(BaseModel):
     enable_on_lobby: bool = False
 
 
+class CanvasDependencyHint(BaseModel):
+    ugc_id: int
+    name: str | None = None
+    url: str | None = None
+
+
+class CanvasDependencyCheckRequest(BaseModel):
+    canvas_id: str | None = None
+    canvas_url: str | None = None
+    title: str | None = None
+    ugc_ids: list[int] = Field(default_factory=list)
+    hints: list[CanvasDependencyHint] = Field(default_factory=list)
+
+
+class CanvasDependencyItem(BaseModel):
+    ugc_id: int
+    key: str
+    name: str
+    author: str = ""
+    thumbnail_url: str | None = None
+    website_url: str
+    presence: ModPresence
+    enabled: bool = False
+    project_name: str | None = None
+    vault_item_id: str | None = None
+    disk_path: str | None = None
+    allow_mod_distribution: bool | None = None
+    download_url: str | None = None
+
+
+class CanvasDependencyCheckResponse(BaseModel):
+    canvas_id: str | None = None
+    canvas_url: str | None = None
+    title: str = ""
+    total: int = 0
+    ready_count: int = 0
+    disabled_count: int = 0
+    vault_only_count: int = 0
+    missing_count: int = 0
+    items: list[CanvasDependencyItem] = Field(default_factory=list)
+
+
 class VaultItemRecord(BaseModel):
     item_id: str
     project_name: str

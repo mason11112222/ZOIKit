@@ -10,6 +10,18 @@
  * login sessions, scroll position and in-page JS state survive tab switching.
  */
 import { WebContentsView, session, shell } from 'electron';
+import { randomUUID } from 'node:crypto';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  CANVAS_DEPS_CHANNEL,
+  buildMainWorldSnifferScript,
+  extractCanvasId,
+  isInzoiUrl,
+  mergeDependencySnapshot,
+} from './canvas-sniffer.mjs';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 export const CANVAS_HOME_URL = 'https://canvas.playinzoi.com';
 export const CANVAS_PARTITION = 'persist:inzoi-web';
@@ -117,6 +129,37 @@ export class CanvasViewManager {
     this.lastBounds = { x: 0, y: 0, width: 0, height: 0 };
     this.cleanUa = '';
     this.webSession = null;
+    this.dependencies = mergeDependencySnapshot(null, {});
+    this.sniffToken = randomUUID();
+  }
+
+  getDependencies() {
+    return this.dependencies;
+  }
+
+  _updateDependencies(dependencies = [], reset = false) {
+    const contents = this.view?.webContents;
+    if (!contents || contents.isDestroyed()) return;
+    const canvasUrl = contents.getURL();
+    const next = mergeDependencySnapshot(reset ? null : this.dependencies, {
+      canvasId: extractCanvasId(canvasUrl),
+      canvasUrl,
+      title: contents.getTitle(),
+      dependencies,
+    });
+    if (JSON.stringify(next) === JSON.stringify(this.dependencies)) return;
+    this.dependencies = next;
+    if (this.mainWindow && !this.mainWindow.isDestroyed()) {
+      this.mainWindow.webContents.send(CANVAS_DEPS_CHANNEL, next);
+    }
+  }
+
+  acceptSniff(event, payload) {
+    const contents = this.view?.webContents;
+    if (!contents || event.sender !== contents || event.senderFrame !== contents.mainFrame) return;
+    const url = contents.getURL();
+    if (!extractCanvasId(url) || payload?.pageUrl !== url || !Array.isArray(payload.dependencies)) return;
+    this._updateDependencies(payload.dependencies.slice(0, 256));
   }
 
   getState() {
@@ -160,6 +203,8 @@ export class CanvasViewManager {
         contextIsolation: true,
         nodeIntegration: false,
         sandbox: true,
+        preload: path.join(__dirname, 'canvas-preload.cjs'),
+        additionalArguments: ['--zoikit-canvas-sniff-token=' + this.sniffToken],
       },
     });
 
@@ -208,13 +253,25 @@ export class CanvasViewManager {
       this.loading = false;
       this._emitState();
     });
+    const sniffScript = buildMainWorldSnifferScript(this.sniffToken);
+    const injectSniffer = (reset = false) => {
+      this._updateDependencies([], reset);
+      if (isInzoiUrl(view.webContents.getURL())) {
+        void view.webContents.executeJavaScript(sniffScript).catch(() => {});
+      }
+    };
+    view.webContents.on('dom-ready', () => injectSniffer());
     view.webContents.on('did-navigate', () => {
+      injectSniffer(true);
       this._emitState();
     });
-    view.webContents.on('did-navigate-in-page', () => {
+    view.webContents.on('did-navigate-in-page', (_event, _url, isMainFrame) => {
+      if (!isMainFrame) return;
+      injectSniffer();
       this._emitState();
     });
     view.webContents.on('page-title-updated', () => {
+      this._updateDependencies();
       this._emitState();
     });
     view.webContents.on('did-fail-load', (event, errorCode, errorDescription, _validatedURL, isMainFrame) => {

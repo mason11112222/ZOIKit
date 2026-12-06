@@ -24,6 +24,13 @@ contextBridge.exposeInMainWorld('desktopApi', Object.freeze({
     reload: () => ipcRenderer.invoke('zoikit:canvas:reload'),
     home: () => ipcRenderer.invoke('zoikit:canvas:home'),
     getState: () => ipcRenderer.invoke('zoikit:canvas:get-state'),
+    getDependencies: () => ipcRenderer.invoke('zoikit:canvas:get-dependencies'),
+    onDependenciesChange: (listener) => {
+      if (typeof listener !== 'function') return () => {};
+      const handler = (_event, state) => listener(state);
+      ipcRenderer.on('zoikit:canvas:dependencies', handler);
+      return () => ipcRenderer.removeListener('zoikit:canvas:dependencies', handler);
+    },
     onStateChange: (listener) => {
       if (typeof listener !== 'function') return () => {};
       const handler = (_event, state) => listener(state);
