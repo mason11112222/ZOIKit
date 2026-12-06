@@ -551,3 +551,97 @@ def test_settings_persists_downloads_dir_and_watcher_flag(client: TestClient, wo
     client.post("/api/watcher/toggle", json={"enabled": False})
     assert client.get("/api/settings").json()["watcher_enabled"] is False
     assert client.get("/api/watcher/status").json()["running"] is False
+
+
+def test_cf_cdn_auth_header_fallback_and_error_messages(make_client, workspace: dict[str, Path]) -> None:
+    docs = workspace["docs"]
+    write_main_save(
+        docs,
+        [
+            save_modinfo_entry("Hair_CdnFallback_5001", 5001),
+            save_modinfo_entry("Hair_ThirdParty_5002", 5002),
+            save_modinfo_entry("Hair_Forbidden_5003", 5003),
+            save_modinfo_entry("Hair_Unauthorized_5004", 5004),
+        ],
+    )
+    archive_5001 = zip_bytes(
+        {
+            "Hair_CdnFallback_5001/mod_manifest.json": json.dumps({"ProjectName": "Hair_CdnFallback_5001"}).encode("utf-8"),
+            "Hair_CdnFallback_5001/data.pak": b"PK\x03\x04cdn-fallback",
+        }
+    )
+    archive_5002 = zip_bytes(
+        {
+            "Hair_ThirdParty_5002/mod_manifest.json": json.dumps({"ProjectName": "Hair_ThirdParty_5002"}).encode("utf-8"),
+            "Hair_ThirdParty_5002/data.pak": b"PK\x03\x04third-party",
+        }
+    )
+    requests_seen: list[tuple[str, str | None]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        api_key_header = request.headers.get("x-api-key")
+        requests_seen.append((url, api_key_header))
+        if url == "https://api.curseforge.com/v1/mods/5001/files/6123005/download-url":
+            return httpx.Response(200, json={"data": None})
+        if url == "https://edge.forgecdn.net/files/6123/5/My%20Mod%20v1.zip":
+            assert api_key_header == "test-cf-key"
+            return httpx.Response(502, text="bad gateway")
+        if url == "https://mediafilez.forgecdn.net/files/6123/5/My%20Mod%20v1.zip":
+            assert api_key_header == "test-cf-key"
+            return httpx.Response(200, content=archive_5001, headers={"content-type": "application/zip"})
+        if url == "https://files.example.test/third_party_5002.zip":
+            assert api_key_header is None
+            return httpx.Response(200, content=archive_5002, headers={"content-type": "application/zip"})
+        if url == "https://edge.forgecdn.net/files/6123/45/locked.zip":
+            assert api_key_header == "test-cf-key"
+            return httpx.Response(403, text="forbidden")
+        if url == "https://edge.forgecdn.net/files/6123/46/unauth.zip":
+            assert api_key_header == "test-cf-key"
+            return httpx.Response(401, text="unauthorized")
+        raise AssertionError(f"Unexpected request URL: {url}")
+
+    client = make_client(
+        transport=httpx.MockTransport(handler),
+        settings_updates={"cf_api_key": "test-cf-key"},
+    )
+    ctx = client.app.state.ctx
+    now = datetime.now(UTC).isoformat(timespec="seconds")
+    ctx.db.upsert_cf_mods(
+        [
+            CurseForgeMeta(
+                ugc_id=5001,
+                name="CDN Fallback Mod",
+                author="tester",
+                website_url="https://www.curseforge.com/projects/5001",
+                latest_file_id=6123005,
+                latest_file_name="My Mod v1.zip",
+                download_url=None,
+                allow_mod_distribution=True,
+                source=SOURCE_API,
+                fetched_at=now,
+            ),
+            cf_meta(5002, "Third Party Mod", True, "https://files.example.test/third_party_5002.zip", "third_party_5002.zip"),
+            cf_meta(5003, "CF4S Locked Mod", True, "https://edge.forgecdn.net/files/6123/45/locked.zip", "locked.zip"),
+            cf_meta(5004, "Unauth Mod", True, "https://edge.forgecdn.net/files/6123/46/unauth.zip", "unauth.zip"),
+        ]
+    )
+
+    started = client.post("/api/downloads/start", json={"concurrency": 2})
+    assert started.status_code == 200
+    ctx.downloader.wait(timeout=5.0)
+    batch = client.get("/api/downloads/status").json()["batch"]
+    assert batch["completed"] == 2
+    assert batch["failed"] == 2
+    by_id = {item["ugc_id"]: item for item in batch["items"]}
+    assert by_id[5001]["status"] == "completed"
+    assert by_id[5002]["status"] == "completed"
+    assert by_id[5003]["status"] == "failed"
+    assert "HTTP 403" in (by_id[5003]["error"] or "")
+    assert "CF4S" in (by_id[5003]["error"] or "")
+    assert by_id[5004]["status"] == "failed"
+    assert "HTTP 401" in (by_id[5004]["error"] or "")
+    assert "API Key" in (by_id[5004]["error"] or "")
+    requested_urls = [url for url, _ in requests_seen]
+    assert "https://mediafilez.forgecdn.net/files/6123/45/locked.zip" not in requested_urls
+    assert "https://mediafilez.forgecdn.net/files/6123/46/unauth.zip" not in requested_urls

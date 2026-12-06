@@ -9,7 +9,7 @@
 ### Phase 1（已完成）— MVP 闭环：本地扫描 + 缺失报告 + 安全库防删底座
 - `backend/scanner.py`：完成 Save `ModInfo.json`、Canvas `meta.json`（含 `_DeferredMod` / `MySites`）、`library.json`、`modstate.json`、`MyTextures`、`My3DPrinter`、托管/非托管目录及 `.pak` 的全景扫描与双向依赖图构建。
 - `backend/curseforge.py`：完成 CurseForge 官方 API 批量查元数据（`POST /v1/mods`，50 个一批）、无 Key 本地降级与 SQLite 缓存。
-- `backend/vault.py`：完成 `.zip`/`.pak` 上传入库、从 `Mods\88849` 抢救收容、Junction/Copy 非托管部署、一键修复、`modstate.json` 原子写入与最多 30 份滚动备份。
+- `backend/vault.py`：完成 `.zip`/`.pak` 上传入库、从 `Mods\88849` 备份收容、Junction/Copy 非托管部署、一键修复、`modstate.json` 原子写入与最多 30 份滚动备份。
 
 ### Phase 2（已完成）— 自动补齐流水线 + 多配置 Profile + 兼容性告警
 - `backend/downloader.py`：允许直链项多线程下载并自动入库部署。

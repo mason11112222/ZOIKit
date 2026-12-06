@@ -5,7 +5,7 @@ import uuid
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
-from urllib.parse import unquote, urlsplit
+from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
 import httpx
 
@@ -24,6 +24,9 @@ from backend.models import (
 from backend.vault import VaultManager
 
 CURSEFORGE_API_BASE = "https://api.curseforge.com/v1"
+CF_CDN_PRIMARY_HOST = "edge.forgecdn.net"
+CF_CDN_FALLBACK_HOST = "mediafilez.forgecdn.net"
+CF_CDN_NON_RETRYABLE_STATUSES = (401, 403)
 DISTRIBUTION_BLOCKED_MESSAGE = "作者禁止第三方直链下载，请在 CurseForge 页面手动下载"
 NO_URL_MESSAGE = "无可用直链下载地址，请先同步 CurseForge 元数据或手动下载"
 UNSUPPORTED_FORMAT_MESSAGE = "下载文件不是受支持的 .zip/.pak 格式"
@@ -73,6 +76,44 @@ def _basename_from_url(url: str) -> str:
     except ValueError:
         return ""
     return unquote(path.rsplit("/", 1)[-1]) if path else ""
+
+
+def _is_cf_cdn_url(url: str) -> bool:
+    try:
+        host = (urlsplit(url).hostname or "").strip().lower()
+    except ValueError:
+        return False
+    return host == "forgecdn.net" or host.endswith(".forgecdn.net")
+
+
+def _build_cf_cdn_url(
+    file_id: int | None,
+    file_name: str | None,
+    host: str = CF_CDN_PRIMARY_HOST,
+) -> str:
+    if file_id is None or file_id <= 0 or not file_name:
+        return ""
+    cleaned = file_name.strip().replace("\\", "/").rsplit("/", 1)[-1].strip()
+    if not cleaned or cleaned in (".", ".."):
+        return ""
+    high = file_id // 1000
+    low = file_id % 1000
+    encoded = quote(cleaned, safe="._-")
+    return f"https://{host}/files/{high}/{low}/{encoded}"
+
+
+def _fallback_cdn_url(url: str) -> str:
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        return ""
+    host = (parsed.hostname or "").strip().lower()
+    if host != CF_CDN_PRIMARY_HOST:
+        return ""
+    netloc = CF_CDN_FALLBACK_HOST
+    if parsed.port is not None:
+        netloc = f"{netloc}:{parsed.port}"
+    return urlunsplit((parsed.scheme or "https", netloc, parsed.path, parsed.query, parsed.fragment))
 
 
 def _content_length(response: httpx.Response) -> int | None:
@@ -410,18 +451,20 @@ class DownloadManager:
         )
         if response.status_code == 403:
             return "", DISTRIBUTION_BLOCKED_MESSAGE
-        if response.status_code != 200:
-            return "", None
-        try:
-            payload = response.json()
-        except ValueError:
-            return "", None
-        if not isinstance(payload, dict):
-            return "", None
-        data = payload.get("data")
-        if not isinstance(data, str) or not data.strip():
-            return "", None
-        return data.strip(), None
+        if response.status_code == 200:
+            try:
+                payload = response.json()
+            except ValueError:
+                payload = None
+            if isinstance(payload, dict):
+                data = payload.get("data")
+                if isinstance(data, str) and data.strip():
+                    return data.strip(), None
+        file_name = (cf_meta.latest_file_name if cf_meta else None) or mod.latest_file_name
+        cdn_url = _build_cf_cdn_url(latest_file_id, file_name)
+        if cdn_url:
+            return cdn_url, None
+        return "", None
 
     @staticmethod
     def _filename_from_disposition(response: httpx.Response) -> str:
@@ -442,13 +485,17 @@ class DownloadManager:
         ugc_id: int,
         cf_meta: CurseForgeMeta | None,
         url: str,
+        api_key: str = "",
     ) -> tuple[str, bytes]:
         buffer = bytearray()
         header_name = ""
         declared_name = _valid_name(cf_meta.latest_file_name if cf_meta else None)
         url_name = _valid_name(_basename_from_url(url))
+        headers: dict[str, str] = {}
+        if api_key and _is_cf_cdn_url(url):
+            headers["x-api-key"] = api_key
         try:
-            with client.stream("GET", url) as response:
+            with client.stream("GET", url, headers=headers) as response:
                 response.raise_for_status()
                 header_name = self._filename_from_disposition(response)
                 total_bytes = _content_length(response)
@@ -474,6 +521,30 @@ class DownloadManager:
                 raise ValueError(UNSUPPORTED_FORMAT_MESSAGE)
             filename = f"{ugc_id}_mod.zip"
         return filename, bytes(buffer)
+
+    def _stream_download_with_fallback(
+        self,
+        client: httpx.Client,
+        batch_id: str,
+        ugc_id: int,
+        cf_meta: CurseForgeMeta | None,
+        url: str,
+        api_key: str = "",
+    ) -> tuple[str, bytes]:
+        try:
+            return self._stream_download(client, batch_id, ugc_id, cf_meta, url, api_key=api_key)
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code in CF_CDN_NON_RETRYABLE_STATUSES:
+                raise
+            fallback = _fallback_cdn_url(url)
+            if not fallback:
+                raise
+            return self._stream_download(client, batch_id, ugc_id, cf_meta, fallback, api_key=api_key)
+        except httpx.HTTPError:
+            fallback = _fallback_cdn_url(url)
+            if not fallback:
+                raise
+            return self._stream_download(client, batch_id, ugc_id, cf_meta, fallback, api_key=api_key)
 
     def _download_one(
         self,
@@ -513,7 +584,14 @@ class DownloadManager:
                     self._finish_item(batch_id, ugc_id, DownloadTaskState.skipped, NO_URL_MESSAGE)
                     return
                 self._update_item(batch_id, ugc_id, status=DownloadTaskState.downloading, error=None)
-                filename, data = self._stream_download(download_client, batch_id, ugc_id, cf_meta, url)
+                filename, data = self._stream_download_with_fallback(
+                    download_client,
+                    batch_id,
+                    ugc_id,
+                    cf_meta,
+                    url,
+                    api_key=api_key,
+                )
             self._update_item(batch_id, ugc_id, filename=filename)
             self._update_item(batch_id, ugc_id, status=DownloadTaskState.ingesting)
             vault = self._get_vault()
@@ -554,7 +632,14 @@ class DownloadManager:
         if isinstance(exc, ValueError) and str(exc):
             return str(exc)
         if isinstance(exc, httpx.HTTPStatusError):
-            return f"下载失败：HTTP {exc.response.status_code}"
+            status = exc.response.status_code
+            if status == 401:
+                return "下载失败（HTTP 401）：CurseForge API Key 无效或未配置，请在设置中检查"
+            if status == 403:
+                return "下载失败（HTTP 403）：游戏（CF4S）或作者禁用第三方直链下载，请在游戏内订阅后备份至安全库或网页手动下载"
+            if status == 404:
+                return "下载失败（HTTP 404）：文件不存在或已下架，请重新同步元数据或网页手动下载"
+            return f"下载失败：HTTP {status}"
         detail = str(exc).strip()
         return f"{type(exc).__name__}: {detail}" if detail else type(exc).__name__
 

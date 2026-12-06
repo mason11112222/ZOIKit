@@ -28,3 +28,8 @@ Thumbs.db
 # Local design drafts & candidate brand assets
 .stitch/
 Gemini_Generated_Image_*.jpg
+
+.env.local
+backend/.env.local
+.orca-tmp/
+GEMINI.md

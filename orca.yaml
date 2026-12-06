@@ -1,0 +1,23 @@
+﻿# 路径：ZOIKit/orca.yaml
+
+scripts:
+  # 新建 worktree 时自动安装前端依赖（复用 pnpm 全局缓存，隔离 .vite 缓存）
+  setup: |
+    pnpm --dir frontend install --frozen-lockfile
+
+  # 保持注释，避免阻止 Orca 的自动闲置 worktree 清理（Workspace Cleanup）
+  # archive: |
+  #   echo "Cleaning up ZOIKit worktree..."
+
+worktree:
+  # 共享 Python 虚拟环境与静态的 Electron 二进制目录。
+  # 严禁将 vault/、data/ 或 frontend/node_modules 写入此处！
+  # 若某分支需要增删 Python 依赖或升级 Electron 大版本，请先临时移除对应项再安装。
+  sharedDirectories:
+    - .venv
+    - electron/node_modules
+
+# 保持注释，确保新建 worktree 默认直接打开 Agent 对话面板
+# defaultTabs:
+#   - title: Frontend Dev
+#     command: pnpm --dir frontend run dev
