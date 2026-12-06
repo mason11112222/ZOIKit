@@ -43,6 +43,8 @@ from backend.models import (
     CanvasDependencyCheckRequest,
     CanvasDependencyCheckResponse,
     CanvasDependencyItem,
+    CanvasPresetMetaRecord,
+    CanvasPresetMetaRequest,
     CurseForgeCategoriesResponse,
     CurseForgeInstallRequest,
     CurseForgeModDetail,
@@ -66,12 +68,17 @@ from backend.models import (
     OpenPathRequest,
     OrphanCleanupRequest,
     OrphanCleanupResult,
+    PresetBatchDeleteRequest,
+    PresetBatchDeleteResult,
+    PresetDeleteRequest,
+    PresetDeleteResult,
     ProfileApplyResult,
     ProfileCreateRequest,
     ProfileDiffResult,
     RescueResult,
     RestoreResult,
     ScanSnapshot,
+    AppSettings,
     SettingsPublic,
     SettingsUpdate,
     TempCleanupResult,
@@ -83,12 +90,17 @@ from backend.models import (
 )
 from backend.profiles import ProfileManager, cleanup_orphan_vault_items
 from backend.scanner import (
+    CANVAS_DIR,
     ON_DISK_PRESENCES,
+    PRESET_SOURCES,
     collect_known_local_meta,
+    locate_preset,
+    resolve_preset_dir,
     resolve_preset_thumbnail,
+    safe_resolve,
     scan_workspace,
 )
-from backend.vault import VaultManager
+from backend.vault import VaultManager, _clear_readonly, _is_safe_path_component, _remove_path
 from backend.watcher import DownloadsWatcher
 
 APP_VERSION = "0.3.0"
@@ -105,6 +117,41 @@ FRONTEND_BUILD_DIR_PARTS = ("frontend", "dist")
 ASSETS_MOUNT_PATH = "/assets"
 API_PATH_PREFIX = "api"
 UPLOAD_CHUNK_BYTES = 1024 * 1024
+
+
+def _delete_local_preset(inzoi_docs: Path, req: PresetDeleteRequest) -> PresetDeleteResult:
+    invalid = HTTPException(status_code=400, detail="无效的预设标识")
+    located = locate_preset(req.preset_key)
+    if located is None:
+        raise invalid
+    _, prefix, name = located
+    if not _is_safe_path_component(name):
+        raise invalid
+
+    resolved = resolve_preset_dir(inzoi_docs, req.preset_key)
+    docs = safe_resolve(inzoi_docs)
+    if resolved is None or docs is None:
+        raise invalid
+    canvas = docs / CANVAS_DIR
+    category = canvas.joinpath(*prefix)
+    # Only the last component may be a link. Delete via its original name.
+    if safe_resolve(category) != category or not resolved.is_relative_to(canvas):
+        raise invalid
+    protected = {canvas}
+    for source in PRESET_SOURCES:
+        parts = source.prefix.split("/")
+        protected.update(canvas.joinpath(*parts[:depth]) for depth in range(1, len(parts) + 1))
+    if resolved in protected:
+        raise invalid
+
+    directory = category / name
+    if not directory.is_dir():
+        raise HTTPException(status_code=404, detail="本地预设目录不存在")
+    _clear_readonly(directory)
+    _remove_path(directory)
+    return PresetDeleteResult(
+        preset_key=req.preset_key, preset_id=directory.name, deleted=True, path=str(directory)
+    )
 
 
 def _upload_too_large(filename: str) -> HTTPException:
@@ -285,8 +332,18 @@ def _register_shell_routes(application: FastAPI, state: _AppState) -> None:
 
     @application.get("/api/settings", response_model=SettingsPublic)
     def get_settings() -> SettingsPublic:
-        return to_public_settings(state.paths, load_settings(state.paths))
+        settings = load_settings(state.paths)
+        return public_settings(settings)
 
+    def public_settings(settings: AppSettings) -> SettingsPublic:
+        return to_public_settings(state.paths, settings).model_copy(
+            update={
+                "canvas_sniffer_logging": settings.canvas_sniffer_logging,
+                "orphan_mod_alerts": settings.orphan_mod_alerts,
+            }
+        )
+
+    @application.patch("/api/settings", response_model=SettingsPublic)
     @application.put("/api/settings", response_model=SettingsPublic)
     async def put_settings(patch: SettingsUpdate) -> SettingsPublic:
         previous_key = load_settings(state.paths).cf_api_key
@@ -302,7 +359,7 @@ def _register_shell_routes(application: FastAPI, state: _AppState) -> None:
                 await anyio.to_thread.run_sync(state.watcher.reload_settings)
         elif state.watcher.get_status().running:
             await anyio.to_thread.run_sync(state.watcher.stop)
-        return to_public_settings(state.paths, settings)
+        return public_settings(settings)
 
     @application.post("/api/curseforge/sync", response_model=CurseForgeSyncResult)
     async def curseforge_sync(req: CurseForgeSyncRequest | None = None) -> CurseForgeSyncResult:
@@ -403,6 +460,18 @@ def _register_shell_routes(application: FastAPI, state: _AppState) -> None:
         result.total = len(result.items)
         return result
 
+    @application.post("/api/canvas/preset-meta", response_model=CanvasPresetMetaRecord)
+    def upsert_canvas_preset_meta(req: CanvasPresetMetaRequest) -> CanvasPresetMetaRecord:
+        preset_id = req.preset_id.strip().lower()
+        if not preset_id:
+            raise HTTPException(status_code=400, detail="无效的预设标识")
+        count = req.unavailable_count
+        if count is not None and not 0 <= count <= 2**63 - 1:
+            raise HTTPException(status_code=400, detail="无效的不可用模组数量")
+        author, count = state.db.upsert_canvas_preset_meta(preset_id, req.author_name, count)
+        state.invalidate()
+        return CanvasPresetMetaRecord(preset_id=preset_id, author_name=author, unavailable_count=count)
+
     @application.get("/api/presets/{preset_key:path}/thumbnail", response_class=FileResponse)
     async def preset_thumbnail(preset_key: str) -> FileResponse:
         settings = load_settings(state.paths)
@@ -412,6 +481,35 @@ def _register_shell_routes(application: FastAPI, state: _AppState) -> None:
         if thumbnail is None:
             raise HTTPException(status_code=404, detail="预设缩略图不存在")
         return FileResponse(thumbnail)
+
+    @application.post("/api/presets/delete", response_model=PresetDeleteResult)
+    async def delete_preset(req: PresetDeleteRequest) -> PresetDeleteResult:
+        settings = load_settings(state.paths)
+        try:
+            return await anyio.to_thread.run_sync(_delete_local_preset, Path(settings.inzoi_docs), req)
+        except OSError as exc:
+            raise HTTPException(status_code=500, detail=f"删除本地预设失败：{exc}") from exc
+        finally:
+            state.invalidate()
+
+    @application.post("/api/presets/delete-batch", response_model=PresetBatchDeleteResult)
+    def delete_presets_batch(req: PresetBatchDeleteRequest) -> PresetBatchDeleteResult:
+        docs = Path(load_settings(state.paths).inzoi_docs)
+        deleted_keys: list[str] = []
+        failed: dict[str, str] = {}
+        try:
+            for key in dict.fromkeys(req.preset_keys):
+                try:
+                    _delete_local_preset(docs, PresetDeleteRequest(preset_key=key))
+                except HTTPException as exc:
+                    failed[key] = str(exc.detail)
+                except OSError as exc:
+                    failed[key] = f"删除本地预设失败：{exc}"
+                else:
+                    deleted_keys.append(key)
+        finally:
+            state.invalidate()
+        return PresetBatchDeleteResult(deleted_keys=deleted_keys, failed=failed, deleted_count=len(deleted_keys))
 
     @application.get("/api/vault", response_model=list[VaultItemRecord])
     async def list_vault() -> list[VaultItemRecord]:
@@ -638,7 +736,7 @@ def _register_shell_routes(application: FastAPI, state: _AppState) -> None:
         try:
             result = await anyio.to_thread.run_sync(manager.cleanup_temp_remnants)
         except OSError as exc:
-            raise HTTPException(status_code=500, detail=f"清理临时残骸失败：{exc}") from exc
+            raise HTTPException(status_code=500, detail=f"清理临时内容失败：{exc}") from exc
         finally:
             state.invalidate()
         return result

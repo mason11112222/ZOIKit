@@ -26,6 +26,8 @@ contextBridge.exposeInMainWorld('desktopApi', Object.freeze({
     setZoomFactor: (factor) => ipcRenderer.invoke('zoikit:canvas:set-zoom', factor),
     getState: () => ipcRenderer.invoke('zoikit:canvas:get-state'),
     getDependencies: () => ipcRenderer.invoke('zoikit:canvas:get-dependencies'),
+    setLoggingEnabled: (enabled) => ipcRenderer.invoke('zoikit:canvas:set-logging-enabled', enabled),
+    getLogs: () => ipcRenderer.invoke('zoikit:canvas:get-logs'),
     onDependenciesChange: (listener) => {
       if (typeof listener !== 'function') return () => {};
       const handler = (_event, state) => listener(state);

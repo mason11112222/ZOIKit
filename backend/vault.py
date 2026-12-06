@@ -1,15 +1,17 @@
 from __future__ import annotations
 
 import json
+import ntpath
 import os
 import shutil
+import sqlite3
 import subprocess
 import tempfile
 import threading
 import uuid
 import zipfile
 from datetime import UTC, datetime
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 from backend.config import RuntimePaths, resolve_vault_dir
 from backend.db import Database
@@ -271,6 +273,7 @@ class VaultManager:
                 seen.add(project_name)
                 if (
                     project_name in PROTECTED_TEMP_NAMES
+                    or _is_temp_remnant(project_name)
                     or project_name in (".", "..")
                     or Path(project_name).name != project_name
                     or "\\" in project_name
@@ -301,28 +304,70 @@ class VaultManager:
     def cleanup_temp_remnants(self) -> TempCleanupResult:
         with self._lock:
             removed: list[str] = []
+            failed: list[str] = []
             roots = [self.mods_dir, self.mods_dir / MANAGED_GAME_ID]
+            if _is_link(self.mods_dir):
+                roots = []
+                failed.append(".")
             for root in roots:
-                if not root.is_dir() or _link_target(root) is not None:
-                    continue
                 try:
+                    if not root.is_dir() or _is_link(root):
+                        continue
                     children = sorted(root.iterdir(), key=lambda entry: entry.name)
                 except OSError:
+                    failed.append(root.relative_to(self.mods_dir).as_posix())
                     continue
                 for entry in children:
-                    name = entry.name
-                    if name in PROTECTED_TEMP_NAMES or not _is_temp_remnant(name):
+                    if entry.name in PROTECTED_TEMP_NAMES or not _is_temp_remnant(entry.name):
                         continue
+                    relative = entry.relative_to(self.mods_dir).as_posix()
                     try:
-                        relative = entry.relative_to(self.mods_dir).as_posix()
-                    except ValueError:
-                        continue
-                    _clear_readonly(entry)
-                    _remove_path(entry)
-                    if entry.exists() or _link_target(entry) is not None:
+                        _remove_temp_path(entry)
+                    except OSError:
+                        failed.append(relative)
                         continue
                     removed.append(relative)
-            return TempCleanupResult(removed_count=len(removed), removed=removed)
+            for item in self.db.list_vault_items():
+                if not _is_temp_remnant(item.project_name):
+                    continue
+                label = f"vault:{item.project_name}"
+                try:
+                    self._cleanup_temp_vault_item(item)
+                except (OSError, ValueError, sqlite3.Error):
+                    failed.append(label)
+                else:
+                    removed.append(label)
+            return TempCleanupResult(removed_count=len(removed), removed=removed, failed=failed)
+
+    def _cleanup_temp_vault_item(self, item: VaultItemRecord) -> None:
+        for name in (item.project_name, item.item_id):
+            if not _is_safe_path_component(name):
+                raise ValueError(f"Invalid vault path component: {name!r}")
+
+        target = self._deploy_target(item)
+        targets = [target]
+        if item.kind == VaultItemKind.pak:
+            targets.append(target.with_name(f"{target.name}.disabled"))
+        item_dir = self.vault_dir / item.item_id
+        modstate_path = self.modstate_path
+        for root in {target.parent, item_dir.parent, self.mods_dir, modstate_path.parent}:
+            if _is_link(root):
+                raise ValueError(f"Linked cleanup root: {root}")
+        if _is_link(modstate_path):
+            raise ValueError(f"Linked modstate: {modstate_path}")
+        try:
+            modstate = json.loads(modstate_path.read_text(encoding="utf-8-sig"))
+        except FileNotFoundError:
+            modstate = self._empty_modstate()
+        else:
+            if not isinstance(modstate, dict) or not isinstance(modstate.get("Mods"), dict):
+                raise ValueError("Invalid modstate")
+        for path in (*targets, item_dir):
+            _remove_temp_path(path)
+        if item.project_name in modstate["Mods"]:
+            del modstate["Mods"][item.project_name]
+            self._write_modstate_atomic(modstate)
+        self.db.delete_vault_item(item.item_id)
 
     def _sync_pak_deployment(self, project_name: str, enabled: bool) -> tuple[VaultItemKind, bool | None]:
         item = self.db.get_vault_item_by_project(project_name)
@@ -398,6 +443,8 @@ class VaultManager:
                 else:
                     project_name, payload_root = self._stage_zip(staged_file, staging)
                     kind = VaultItemKind.mod_dir
+                if _is_temp_remnant(project_name):
+                    raise ValueError("临时内容不能备份至安全库")
                 existing = self.db.get_vault_item_by_project(project_name)
                 item_id = existing.item_id if existing is not None else self._new_item_id(project_name)
                 item_dir = self.vault_dir / item_id
@@ -499,9 +546,12 @@ class VaultManager:
         for entry in sorted(managed_dir.iterdir()):
             if not entry.is_dir() or entry.is_symlink() or entry.name.startswith(TEMP_PREFIX):
                 continue
+            if _is_temp_remnant(entry.name):
+                skipped += 1
+                continue
             ugc_id = _leading_ugc_id(entry.name)
             project_name, source_dir = self._rescue_source(entry)
-            if self.db.get_vault_item_by_project(project_name) is not None:
+            if _is_temp_remnant(project_name) or self.db.get_vault_item_by_project(project_name) is not None:
                 skipped += 1
                 continue
             try:
@@ -517,18 +567,52 @@ class VaultManager:
             rescued_projects=rescued,
         )
 
+    def _remove_deployment(self, item: VaultItemRecord) -> None:
+        target = self._deploy_target(item)
+        targets = [target]
+        if item.kind == VaultItemKind.pak:
+            source_name = item.source_filename
+            if _is_safe_path_component(source_name) and source_name.lower().endswith(".pak"):
+                targets.append(target.with_name(source_name))
+            targets.extend(path.with_name(f"{path.name}.disabled") for path in tuple(targets))
+        item_dir = self.vault_dir / item.item_id
+        for path in dict.fromkeys(targets):
+            if _is_link(path):
+                _remove_path(path)
+            elif path.exists() and not _overlaps(path, item_dir):
+                _clear_readonly(path)
+                _remove_path(path)
+
+    def undeploy_item(self, item_id: str) -> bool:
+        with self._lock:
+            item = self.db.get_vault_item(item_id)
+            if item is None:
+                return False
+            self._remove_deployment(item)
+            data = self._read_modstate_raw()
+            mods = data["Mods"]
+            entry = mods.get(item.project_name)
+            if not isinstance(entry, dict):
+                entry = self._default_mod_entry(mods)
+                if item.load_order > 0:
+                    entry["LoadOrder"] = item.load_order
+                mods[item.project_name] = entry
+            entry.update(bEnable=False, bEnableOnLobby=False)
+            self._write_modstate_atomic(data)
+            self.db.update_vault_item_state(item.project_name, enabled=False)
+            return True
+
     def delete_item(self, item_id: str, undeploy: bool = False) -> bool:
         with self._lock:
             item = self.db.get_vault_item(item_id)
             if item is None:
                 return False
             if undeploy:
-                target = self._deploy_target(item)
-                if (target.exists() or _link_target(target) is not None) and not _overlaps(
-                    target, self.vault_dir / item_id
-                ):
-                    _clear_readonly(target)
-                    _remove_path(target)
+                self._remove_deployment(item)
+                data = self._read_modstate_raw()
+                if item.project_name in data["Mods"]:
+                    del data["Mods"][item.project_name]
+                    self._write_modstate_atomic(data)
             item_dir = self.vault_dir / item_id
             if item_dir.exists():
                 _clear_readonly(item_dir)
@@ -948,6 +1032,17 @@ def _is_temp_remnant(name: str) -> bool:
     return lowered.strip(".") in ("temp", "tmp")
 
 
+def _is_safe_path_component(name: str) -> bool:
+    if not name or name != name.rstrip(" .") or any(
+        char in UNSAFE_NAME_CHARS or ord(char) < 32 for char in name
+    ):
+        return False
+    is_reserved = getattr(ntpath, "isreserved", None)
+    if is_reserved is not None:
+        return not is_reserved(name)
+    return not PureWindowsPath(name).is_reserved()
+
+
 def _visible_children(directory: Path) -> list[Path]:
     try:
         entries = list(directory.iterdir())
@@ -978,51 +1073,67 @@ def _dir_size(directory: Path) -> int:
     return total
 
 
+def _is_link(path: Path) -> bool:
+    return path.is_symlink() or (os.name == "nt" and path.is_junction())
+
+
 def _link_target(path: Path) -> Path | None:
     try:
-        if path.is_symlink():
-            return Path(os.readlink(path))
-        if os.name == "nt" and path.exists() and path.is_dir() and path.is_junction():
-            return Path(os.readlink(path))
+        if not _is_link(path):
+            return None
     except OSError:
         return None
-    return None
+    try:
+        return Path(os.readlink(path))
+    except OSError:
+        return Path("")
 
 
 def _clear_readonly(path: Path) -> None:
-    if not path.exists():
+    if _is_link(path) or not path.exists():
         return
     try:
         path.chmod(0o777)
     except OSError:
         pass
-    if path.is_dir() and _link_target(path) is None:
+    if path.is_dir():
         for root, dirs, files in os.walk(path):
+            dirs[:] = [name for name in dirs if not _is_link(Path(root) / name)]
             for name in dirs + files:
+                child = Path(root) / name
                 try:
-                    (Path(root) / name).chmod(0o777)
+                    if not _is_link(child):
+                        child.chmod(0o777)
                 except OSError:
                     continue
 
 
 def _remove_path(path: Path) -> None:
-    if _link_target(path) is not None:
+    if path.is_symlink():
+        path.unlink(missing_ok=True)
+    elif os.name == "nt" and path.is_junction():
         try:
-            if path.is_symlink():
-                path.unlink()
-            else:
-                os.rmdir(path)
+            os.rmdir(path)
         except OSError:
-            pass
-        return
-    if path.is_dir():
-        shutil.rmtree(path, ignore_errors=True)
-        return
-    if path.exists():
-        try:
-            path.unlink()
-        except OSError:
-            pass
+            path.unlink(missing_ok=True)
+    elif path.is_dir():
+        shutil.rmtree(path, onexc=_retry_readonly_removal)
+    else:
+        path.unlink(missing_ok=True)
+
+
+def _retry_readonly_removal(operation, path: str, error: BaseException) -> None:
+    if not isinstance(error, PermissionError) or _is_link(Path(path)):
+        raise error
+    os.chmod(path, 0o777)
+    operation(path)
+
+
+def _remove_temp_path(path: Path) -> None:
+    _clear_readonly(path)
+    _remove_path(path)
+    if path.exists() or _is_link(path):
+        raise OSError(f"Temporary path still exists: {path}")
 
 
 def _overlaps(path: Path, other: Path) -> bool:

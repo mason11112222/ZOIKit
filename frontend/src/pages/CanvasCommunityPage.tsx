@@ -16,7 +16,8 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { checkCanvasDependencies } from '../api';
+import type { ReactNode } from 'react';
+import { checkCanvasDependencies, upsertCanvasPresetMeta } from '../api';
 import {
   openExternalUrl,
   type CanvasSniffedState,
@@ -24,14 +25,14 @@ import {
   type CanvasViewState,
   type DesktopCanvasApi,
 } from '../desktop';
-import type { CanvasDependencyCheckResponse, CanvasDependencyItem, NavTab } from '../types';
+import type { CanvasDependencyCheckResponse, CanvasDependencyItem, NavTab, PresetRecord } from '../types';
 
 const CANVAS_HOME_URL = 'https://canvas.playinzoi.com';
 const CANVAS_ZOOM_STORAGE_KEY = 'zoikit:canvas:zoom';
 const CANVAS_ZOOM_MIN = 0.5;
 const CANVAS_ZOOM_MAX = 1.5;
 const CANVAS_ZOOM_STEP = 0.1;
-const CANVAS_AUTO_DESIGN_WIDTH = 1440;
+const CANVAS_AUTO_DESIGN_WIDTH = 1640;
 const CANVAS_AUTO_ZOOM_MIN = 0.6;
 const CANVAS_AUTO_ZOOM_MAX = 1.0;
 
@@ -69,6 +70,9 @@ const DEFAULT_VIEW_STATE: CanvasViewState = {
 
 interface CanvasCommunityPageProps {
   presetsCount: number;
+  localPresets: PresetRecord[];
+  onPresetMetaUpdated?: () => void;
+  onOpenLocalPreset?: (presetKey: string) => void;
   pendingUrl?: string | null;
   onConsumePendingUrl?: () => void;
   /** 页面内存在原生无法覆盖的弹窗（如 ConfirmDialog）时，隐藏内置视图。 */
@@ -76,8 +80,7 @@ interface CanvasCommunityPageProps {
   onNavigate: (tab: NavTab) => void;
   scanVersion: number;
   actionBusy: boolean;
-  downloadRunning: boolean;
-  onDownloadMissing: (ids: number[]) => Promise<void>;
+  snifferLoggingEnabled: boolean;
   onEnableAndDeploy: (projectNames: string[], hasVaultOnly: boolean) => Promise<void>;
 }
 
@@ -109,14 +112,16 @@ export function CanvasCommunityPage(props: CanvasCommunityPageProps) {
 function CanvasDesktopView({
   canvasApi,
   presetsCount,
+  localPresets,
+  onPresetMetaUpdated,
+  onOpenLocalPreset,
   pendingUrl,
   onConsumePendingUrl,
   overlayBlocked,
   onNavigate,
   scanVersion,
   actionBusy,
-  downloadRunning,
-  onDownloadMissing,
+  snifferLoggingEnabled,
   onEnableAndDeploy,
 }: CanvasCommunityPageProps & { canvasApi: DesktopCanvasApi }) {
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -141,11 +146,45 @@ function CanvasDesktopView({
   } | null>(null);
   const [panelChoices, setPanelChoices] = useState<Record<string, boolean>>({});
   const canvasId = sniffed?.canvasId ?? null;
+  const normalizedCanvasId = canvasId?.toLowerCase();
+  const localPreset = normalizedCanvasId
+    ? localPresets.find((preset) => preset.preset_id.toLowerCase() === normalizedCanvasId)
+    : undefined;
+  const persistedMeta = useRef(new Set<string>());
+  const authorName = sniffed?.authorName?.trim();
+  const unavailableCount = sniffed?.unavailableCount;
+  useEffect(() => {
+    if (!canvasId || (!authorName && !(unavailableCount && unavailableCount > 0))) return;
+    const key = `${canvasId}|${authorName ?? ''}|${unavailableCount ?? ''}`;
+    if (persistedMeta.current.has(key)) return;
+    persistedMeta.current.add(key);
+
+    void upsertCanvasPresetMeta({
+      preset_id: canvasId,
+      author_name: authorName || undefined,
+      unavailable_count: unavailableCount,
+    }).then((meta) => {
+      if (localPreset && (localPreset.author !== meta.author_name
+        || (localPreset.unavailable_mod_count ?? 0) !== meta.unavailable_count)) {
+        onPresetMetaUpdated?.();
+      }
+    }).catch(() => persistedMeta.current.delete(key));
+  }, [canvasId, authorName, unavailableCount, localPreset, onPresetMetaUpdated]);
+
+  const deferred = localPreset?.health === 'deferred' || localPreset?.is_deferred;
+  const localStatus = deferred ? '已下载 · 缺前置待补' : localPreset ? '本地已下载' : '本地未下载';
+  const localStatusTone = deferred
+    ? 'bg-amber-50 text-amber-700'
+    : localPreset ? 'bg-emerald-50 text-emerald-700' : 'bg-zinc-100 text-zinc-600';
+  const localStatusClass = `inline-flex h-7 shrink-0 items-center rounded-full px-2.5 text-[11px] font-medium ${localStatusTone}`;
+  const openLocalPreset = localPreset && onOpenLocalPreset
+    ? () => onOpenLocalPreset(localPreset.preset_key)
+    : undefined;
   const panelKey = canvasId ?? '';
   const total = sniffed?.dependencies.length ?? 0;
   const check = checked?.source === sniffed ? checked : null;
   const result = check?.result;
-  const panelOpen = panelChoices[panelKey] ?? Boolean(canvasId && total);
+  const panelOpen = panelChoices[panelKey] ?? Boolean(canvasId && (total > 0 || (sniffed?.unavailableCount ?? 0) > 0));
   const pending = Boolean(canvasId && (!check || check.version !== scanVersion));
 
   useEffect(() => {
@@ -337,7 +376,7 @@ function CanvasDesktopView({
   return (
     <div className="h-full flex flex-col overflow-hidden bg-white">
       {/* 顶部精简导航条 */}
-      <div className="h-[46px] px-4 border-b border-zinc-200/90 bg-white flex items-center gap-2 shrink-0">
+      <div className="flex min-h-[46px] shrink-0 flex-wrap items-center gap-2 border-b border-zinc-200/90 bg-white px-4 py-2">
         <div className="flex items-center gap-1 shrink-0">
           <button
             type="button"
@@ -379,7 +418,7 @@ function CanvasDesktopView({
           </button>
         </div>
 
-        <div className="flex-1 min-w-0 h-7 px-3 rounded-full bg-zinc-100 text-[12px] text-zinc-600 flex items-center gap-2">
+        <div className="flex h-7 min-w-0 flex-1 basis-28 items-center gap-2 rounded-full bg-zinc-100 px-3 text-[12px] text-zinc-600">
           <Globe className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
           <span className="truncate font-mono text-[11px]" title={viewState.title || displayUrl}>
             {displayUrl}
@@ -389,10 +428,29 @@ function CanvasDesktopView({
           )}
         </div>
 
-        <span className="hidden lg:inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 text-[11px] font-medium shrink-0">
-          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-          持久登录会话
-        </span>
+        {canvasId ? (
+          <>
+            <button
+              type="button"
+              onClick={() => silence(viewState.canGoBack ? canvasApi.goBack() : canvasApi.home())}
+              className="h-7 shrink-0 rounded-full border border-zinc-200 px-3 text-[11px] font-medium text-zinc-700 hover:bg-zinc-100"
+            >
+              返回列表
+            </button>
+            {openLocalPreset ? (
+              <button type="button" onClick={openLocalPreset} className={`${localStatusClass} hover:brightness-95`}>
+                {localStatus}
+              </button>
+            ) : (
+              <span className={localStatusClass}>{localStatus}</span>
+            )}
+          </>
+        ) : (
+          <span className="hidden lg:inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 text-[11px] font-medium shrink-0">
+            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+            持久登录会话
+          </span>
+        )}
 
         {canvasApi.setZoomFactor && (
           <div
@@ -453,12 +511,12 @@ function CanvasDesktopView({
             type="button"
             aria-expanded={panelOpen}
             aria-controls={panelOpen ? 'canvas-dependencies' : undefined}
-            title={panelOpen ? '收起前置依赖栏' : '展开前置依赖栏'}
+            title={panelOpen ? '收起作品助手' : '展开作品助手'}
             onClick={() => setPanelChoices((choices) => ({ ...choices, [panelKey]: !panelOpen }))}
             className={`flex h-7 shrink-0 items-center gap-1.5 rounded-full border px-3 text-[11px] font-medium transition-colors ${panelOpen ? 'border-zinc-300 bg-zinc-100 text-zinc-900 hover:bg-zinc-200/70' : 'border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50'}`}
           >
             {panelOpen ? <PanelRightClose className="h-3.5 w-3.5" /> : <PanelRightOpen className="h-3.5 w-3.5" />}
-            前置依赖
+            作品助手
             {total > 0 && (
               <span
                 title={result ? '缺失 / 总数' : '已检测到的前置总数'}
@@ -521,13 +579,23 @@ function CanvasDesktopView({
       {panelOpen && (
         <CanvasDependencyPanel
           sniffed={sniffed}
+          localPresetStatus={
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              <span className={localStatusClass}>{localStatus}</span>
+              {openLocalPreset && (
+                <button type="button" onClick={openLocalPreset} className="h-7 rounded-full border border-zinc-200 bg-white px-2.5 text-[11px] font-medium text-zinc-700 hover:bg-zinc-100">
+                  查看本地预设
+                </button>
+              )}
+            </div>
+          }
           result={result}
           pending={pending}
           error={check?.error}
           actionBusy={actionBusy}
-          downloadRunning={downloadRunning}
+          snifferLoggingEnabled={snifferLoggingEnabled}
           onCollapse={() => setPanelChoices((choices) => ({ ...choices, [panelKey]: false }))}
-          onDownloadMissing={onDownloadMissing}
+          getLogs={canvasApi.getLogs}
           onEnableAndDeploy={onEnableAndDeploy}
         />
       )}
@@ -540,25 +608,45 @@ const DEPENDENCY_BUTTON = 'h-8 rounded-full border border-zinc-200 bg-white px-3
 
 function CanvasDependencyPanel({
   sniffed,
+  localPresetStatus,
   result,
   pending,
   error,
   actionBusy,
-  downloadRunning,
+  snifferLoggingEnabled,
   onCollapse,
-  onDownloadMissing,
+  getLogs,
   onEnableAndDeploy,
-}: Pick<CanvasCommunityPageProps, 'actionBusy' | 'downloadRunning' | 'onDownloadMissing' | 'onEnableAndDeploy'> & {
+}: Pick<CanvasCommunityPageProps, 'actionBusy' | 'snifferLoggingEnabled' | 'onEnableAndDeploy'> & {
   sniffed: CanvasSniffedState | null;
+  localPresetStatus: ReactNode;
   result: CanvasDependencyCheckResponse | undefined;
   pending: boolean;
   error?: string;
   onCollapse: () => void;
+  getLogs?: DesktopCanvasApi['getLogs'];
 }) {
+  const [logCopy, setLogCopy] = useState<'idle' | 'copying' | 'copied' | 'error'>('idle');
+  useEffect(() => {
+    if (logCopy !== 'copied' && logCopy !== 'error') return;
+    const timeout = window.setTimeout(() => setLogCopy('idle'), 2500);
+    return () => window.clearTimeout(timeout);
+  }, [logCopy]);
+
+  async function copyLogs() {
+    setLogCopy('copying');
+    try {
+      const logs = await getLogs?.();
+      if (!logs) throw new Error('Canvas diagnostics unavailable');
+      await navigator.clipboard.writeText(`${logs.logPath}\n${logs.text}`);
+      setLogCopy('copied');
+    } catch {
+      setLogCopy('error');
+    }
+  }
   const items = result?.items ?? [];
-  const missing = items.flatMap((item) =>
-    item.presence === 'missing' && typeof item.ugc_id === 'number' ? [item.ugc_id] : [],
-  );
+  const unavailableCount = sniffed?.unavailableCount ?? 0;
+  const showLogs = snifferLoggingEnabled && getLogs;
   const projects = items.flatMap((item) =>
     item.presence !== 'missing' && !item.enabled && item.project_name ? [item.project_name] : [],
   );
@@ -571,15 +659,15 @@ function CanvasDependencyPanel({
   ] as const : [];
 
   return (
-    <aside id="canvas-dependencies" aria-label="前置依赖" className="flex w-[320px] shrink-0 flex-col border-l border-zinc-200 bg-[#FAFAFA]">
+    <aside id="canvas-dependencies" aria-label="作品助手" className="flex w-[320px] shrink-0 flex-col border-l border-zinc-200 bg-[#FAFAFA]">
       <header className="border-b border-zinc-200 px-4 py-3">
         <div className="flex items-center justify-between gap-2">
-          <h2 className="text-sm font-semibold text-zinc-900">前置依赖</h2>
+          <h2 className="text-sm font-semibold text-zinc-900">作品助手</h2>
           <button
             type="button"
             onClick={onCollapse}
-            title="收起前置依赖栏"
-            aria-label="收起前置依赖栏"
+            title="收起作品助手"
+            aria-label="收起作品助手"
             className="inline-flex h-7 items-center gap-1 rounded-full border border-zinc-200 bg-white px-2.5 text-[11px] font-medium text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 transition-colors"
           >
             <PanelRightClose className="h-3.5 w-3.5" />
@@ -587,7 +675,10 @@ function CanvasDependencyPanel({
           </button>
         </div>
         {sniffed?.canvasId && (
-          <div className="mt-1 break-words text-xs text-zinc-600">{sniffed.title || sniffed.canvasId}</div>
+          <>
+            <div className="mt-1 break-words text-xs text-zinc-600">{sniffed.title || sniffed.canvasId}</div>
+            {localPresetStatus}
+          </>
         )}
         {result && (
           <dl className="mt-3 grid grid-cols-2 gap-x-3 gap-y-1.5 text-xs text-zinc-600">
@@ -601,9 +692,15 @@ function CanvasDependencyPanel({
         )}
       </header>
       <div className="min-h-0 flex-1 space-y-2 overflow-y-auto px-3 py-3">
+        {unavailableCount > 0 && (
+          <div role="alert" className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800">
+            <h3 className="font-semibold tabular-nums">发现 {unavailableCount} 个已失效前置模组</h3>
+            <p className="mt-1">该 CurseForge 模组已被删除或访问受限，游戏内可能无法自动补齐。</p>
+          </div>
+        )}
         {pending && <p role="status" className="text-xs text-zinc-500">正在检查前置依赖…</p>}
         {!pending && error && <p role="alert" className="break-words text-xs text-rose-600">{error}</p>}
-        {!pending && !error && items.length === 0 && (
+        {!pending && !error && items.length === 0 && unavailableCount === 0 && (
           <p className="text-xs text-zinc-500">
             {sniffed?.canvasId ? '暂未检测到前置模组。' : '打开 Canvas 作品查看前置依赖。'}
           </p>
@@ -625,22 +722,17 @@ function CanvasDependencyPanel({
                 >启用</button>
               ) : (
                 <button type="button" className={DEPENDENCY_BUTTON} onClick={() => silence(openExternalUrl(item.website_url))}>
-                  打开网页
+                  {item.presence === 'missing' ? '去网页订阅' : '打开网页'}
                 </button>
               )}
             </div>
           </article>
         ))}
       </div>
-      {(missing.length > 0 || projects.length > 0 || hasVaultOnly) && (
+      {(showLogs || Boolean(result?.missing_count) || projects.length > 0 || hasVaultOnly) && (
         <footer className="grid gap-2 border-t border-zinc-200 bg-white p-3">
-          {missing.length > 0 && (
-            <button
-              type="button"
-              disabled={pending || actionBusy || downloadRunning}
-              onClick={() => silence(onDownloadMissing(missing))}
-              className="h-8 rounded-full bg-zinc-900 px-4 text-xs font-medium text-white hover:bg-zinc-800 disabled:opacity-50"
-            >一键补齐缺失前置</button>
+          {Boolean(result?.missing_count) && (
+            <p className="text-xs text-zinc-500">提示：在 Canvas 点预约下载后，进游戏会自动弹窗批量下载前置。</p>
           )}
           {(projects.length > 0 || hasVaultOnly) && (
             <button
@@ -649,6 +741,18 @@ function CanvasDependencyPanel({
               onClick={() => silence(onEnableAndDeploy([...new Set(projects)], hasVaultOnly))}
               className={DEPENDENCY_BUTTON}
             >一键启用前置</button>
+          )}
+          {showLogs && (
+            <button
+              type="button"
+              disabled={logCopy === 'copying'}
+              onClick={() => void copyLogs()}
+              className="justify-self-end rounded-full px-2.5 py-1 text-[11px] text-zinc-600 hover:bg-zinc-100"
+            >
+              <span aria-live="polite">
+                {logCopy === 'copied' ? '已复制' : logCopy === 'error' ? '复制失败，点击重试' : '复制诊断日志'}
+              </span>
+            </button>
           )}
         </footer>
       )}
@@ -698,7 +802,7 @@ function CanvasWebGuide({
             <p className="text-[13px] text-zinc-600 leading-relaxed">
               当前运行在 Web 管理面板模式。在即将推出的 ZOIKit 独立桌面端中，此标签页将直接内嵌官方{' '}
               <span className="font-mono text-zinc-800">canvas.playinzoi.com</span>{' '}
-              社区视图，支持持久化登录态、实时嗅探作品前置模组并在右侧伴随栏一键补齐全部缺失依赖。
+              社区视图会保留登录状态，并在作品助手中显示前置模组、本地状态与网页订阅入口。
             </p>
           </div>
         </div>

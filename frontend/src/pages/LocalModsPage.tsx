@@ -12,8 +12,16 @@ import {
 } from 'lucide-react';
 import { useMemo, useRef, useState } from 'react';
 import { ConfirmDialog, ToggleSwitch } from '../components/ConfirmDialog';
-import { CompatBadge, PresenceBadge } from '../components/StatusBadge';
+import { CompatBadge } from '../components/StatusBadge';
 import type { ModRecord, ModStateBatchItem, ScanSnapshot } from '../types';
+
+const MOD_STATUS = {
+  vault_deployed: { label: '已备份', tone: 'bg-zinc-100 text-zinc-700' },
+  vault_only: { label: '待修复', tone: 'bg-amber-50 text-amber-700' },
+  unmanaged_only: { label: '未备份', tone: 'bg-zinc-100 text-zinc-600' },
+  managed_at_risk: { label: '官方目录', tone: 'bg-rose-50 text-rose-600' },
+  missing: { label: '缺失', tone: 'bg-rose-50 text-rose-600' },
+} satisfies Record<ModRecord['presence'], { label: string; tone: string }>;
 
 type QuickFilter = 'all' | 'enabled' | 'disabled' | 'pak' | 'unbacked' | 'official';
 
@@ -529,10 +537,10 @@ export function LocalModsPage({
                 </th>
                 <th className="w-7 py-2.5 px-1 whitespace-nowrap" title="拖拽调整加载顺序" />
                 <th className="w-20 py-2.5 px-2 font-mono whitespace-nowrap">顺序</th>
-                <th className="min-w-[220px] py-2.5 px-3 whitespace-nowrap">模组名称与项目标识</th>
-                <th className="w-40 py-2.5 px-3 whitespace-nowrap">类型与来源</th>
+                <th className="min-w-[220px] py-2.5 px-3 whitespace-nowrap">模组名称</th>
+                <th className="w-40 py-2.5 px-3 whitespace-nowrap">状态</th>
                 <th className="w-36 py-2.5 px-3 whitespace-nowrap">版本兼容性</th>
-                <th className="w-32 py-2.5 px-3 whitespace-nowrap">反向引用</th>
+                <th className="w-32 py-2.5 px-3 whitespace-nowrap">被引用情况</th>
                 <th className="w-20 py-2.5 px-3 text-center whitespace-nowrap">启停</th>
                 <th className="w-12 py-2.5 pl-1 pr-3.5 text-right whitespace-nowrap">操作</th>
               </tr>
@@ -595,20 +603,14 @@ export function LocalModsPage({
                         {orderDisplay}
                       </td>
                       <td className="py-2.5 px-3 min-w-[220px]">
-                        <div
-                          className={`font-medium leading-tight truncate ${
-                            mod.enabled ? 'text-zinc-900' : 'text-zinc-500'
-                          }`}
-                          title={mod.name}
-                        >
+                        <span className={`font-medium leading-tight truncate block ${mod.enabled ? 'text-zinc-900' : 'text-zinc-500'}`} title={mod.project_name || mod.name}>
                           {mod.name}
-                        </div>
-                        <div className="font-mono text-[11px] text-zinc-400 mt-0.5 truncate">
-                          {mod.project_name || (mod.ugc_id ? `ugc_id: ${mod.ugc_id}` : mod.key)}
-                        </div>
+                        </span>
                       </td>
                       <td className="py-2.5 px-3 whitespace-nowrap">
-                        <PresenceBadge presence={mod.presence} kind={mod.kind} />
+                        <span className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${MOD_STATUS[mod.presence].tone}`}>
+                          {mod.kind === 'pak' && mod.presence !== 'missing' ? '.pak' : MOD_STATUS[mod.presence].label}
+                        </span>
                       </td>
                       <td className="py-2.5 px-3 whitespace-nowrap">
                         <CompatBadge

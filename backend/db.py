@@ -5,6 +5,7 @@ import sqlite3
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 
 from pydantic import TypeAdapter, ValidationError
@@ -52,6 +53,15 @@ CREATE TABLE IF NOT EXISTS mod_profiles (
     game_version TEXT NOT NULL DEFAULT '',
     mods_json TEXT NOT NULL,
     created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+)
+"""
+
+_CANVAS_PRESET_META_SCHEMA = """
+CREATE TABLE IF NOT EXISTS canvas_preset_meta (
+    preset_id TEXT PRIMARY KEY,
+    author_name TEXT NOT NULL DEFAULT '',
+    unavailable_count INTEGER NOT NULL DEFAULT 0,
     updated_at TEXT NOT NULL
 )
 """
@@ -177,6 +187,7 @@ class Database:
                 conn.execute(_CF_MODS_SCHEMA)
                 conn.execute(_VAULT_ITEMS_SCHEMA)
                 conn.execute(_MOD_PROFILES_SCHEMA)
+                conn.execute(_CANVAS_PRESET_META_SCHEMA)
 
     def close(self) -> None:
         with self._lock:
@@ -193,6 +204,31 @@ class Database:
         with self._lock:
             with self._conn:
                 yield self._conn
+
+    def upsert_canvas_preset_meta(
+        self, preset_id: str, author_name: str | None = None, unavailable_count: int | None = None
+    ) -> tuple[str, int]:
+        with self._tx() as conn:
+            row = conn.execute(
+                """
+                INSERT INTO canvas_preset_meta VALUES (?, ?, COALESCE(?, 0), ?)
+                ON CONFLICT(preset_id) DO UPDATE SET
+                    author_name = COALESCE(NULLIF(excluded.author_name, ''), canvas_preset_meta.author_name),
+                    unavailable_count = COALESCE(?, canvas_preset_meta.unavailable_count),
+                    updated_at = excluded.updated_at
+                RETURNING author_name, unavailable_count
+                """,
+                (preset_id.strip().lower(), (author_name or "").strip(), unavailable_count,
+                 datetime.now(UTC).isoformat(), unavailable_count),
+            ).fetchone()
+            return row["author_name"], row["unavailable_count"]
+
+    def list_canvas_preset_meta(self) -> dict[str, tuple[str, int]]:
+        with self._lock:
+            return {
+                row["preset_id"]: (row["author_name"], row["unavailable_count"])
+                for row in self._conn.execute("SELECT preset_id, author_name, unavailable_count FROM canvas_preset_meta")
+            }
 
     def get_cf_mods(self, ugc_ids: list[int] | None = None) -> dict[int, CurseForgeMeta]:
         sql = _CF_MODS_SELECT

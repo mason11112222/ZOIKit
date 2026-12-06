@@ -1,5 +1,5 @@
-import { ExternalLink, Eye, EyeOff, HelpCircle, Minus, Plus } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { ExternalLink, Eye, EyeOff, HelpCircle } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import * as api from '../api';
 import { ToggleSwitch } from '../components/ConfirmDialog';
 import type {
@@ -27,11 +27,12 @@ interface FormState {
   deploy_mode: DeployMode;
   main_save_id: string;
   cf_api_key: string;
-  download_concurrency: number;
+  canvas_sniffer_logging: boolean;
   watcher_enabled: boolean;
   downloads_dir: string;
   game_executable: string;
   prelaunch_check_enabled: boolean;
+  orphan_mod_alerts: boolean;
   lock_writes_when_running: boolean;
 }
 
@@ -51,11 +52,12 @@ function formFromSettings(s: SettingsPublic): FormState {
     deploy_mode: s.deploy_mode,
     main_save_id: s.main_save_id,
     cf_api_key: '',
-    download_concurrency: s.download_concurrency || 4,
+    canvas_sniffer_logging: Boolean(s.canvas_sniffer_logging),
     watcher_enabled: s.watcher_enabled,
     downloads_dir: s.downloads_dir,
     game_executable: s.game_executable || '',
     prelaunch_check_enabled: s.prelaunch_check_enabled,
+    orphan_mod_alerts: s.orphan_mod_alerts ?? true,
     lock_writes_when_running: s.lock_writes_when_running,
   };
 }
@@ -68,6 +70,8 @@ export function SettingsPage({
   onSaveSettings,
   onNotify,
 }: SettingsPageProps) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const clickLockUntilRef = useRef(0);
   const [activeAnchor, setActiveAnchor] = useState<string>('section-paths');
   const [form, setForm] = useState<FormState | null>(
     settings ? formFromSettings(settings) : null,
@@ -84,6 +88,63 @@ export function SettingsPage({
     }
   }, [settings]);
 
+  useEffect(() => {
+    const root = containerRef.current;
+    if (!root || !form) return;
+
+    let scrollParent: HTMLElement | Window = window;
+    let node: HTMLElement | null = root.parentElement;
+    while (node) {
+      const style = window.getComputedStyle(node);
+      if (/(auto|scroll|overlay)/.test(style.overflowY) && node.scrollHeight > node.clientHeight) {
+        scrollParent = node;
+        break;
+      }
+      node = node.parentElement;
+    }
+
+    const updateActive = () => {
+      if (Date.now() < clickLockUntilRef.current) return;
+      const sections = ANCHORS.map((a) => ({
+        id: a.id,
+        el: document.getElementById(a.id),
+      })).filter((item): item is { id: (typeof ANCHORS)[number]['id']; el: HTMLElement } => item.el !== null);
+      if (sections.length === 0) return;
+
+      const isWindow = scrollParent === window;
+      const containerTop = isWindow ? 0 : (scrollParent as HTMLElement).getBoundingClientRect().top;
+      const atBottom = isWindow
+        ? window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 8
+        : (scrollParent as HTMLElement).scrollTop + (scrollParent as HTMLElement).clientHeight >=
+          (scrollParent as HTMLElement).scrollHeight - 8;
+
+      if (atBottom) {
+        setActiveAnchor(sections[sections.length - 1].id);
+        return;
+      }
+
+      const threshold = 96;
+      let current: string = sections[0].id;
+      for (const item of sections) {
+        const offsetTop = item.el.getBoundingClientRect().top - containerTop;
+        if (offsetTop <= threshold) {
+          current = item.id;
+        } else {
+          break;
+        }
+      }
+      setActiveAnchor(current);
+    };
+
+    updateActive();
+    scrollParent.addEventListener('scroll', updateActive, { passive: true });
+    window.addEventListener('resize', updateActive, { passive: true });
+    return () => {
+      scrollParent.removeEventListener('scroll', updateActive);
+      window.removeEventListener('resize', updateActive);
+    };
+  }, [form !== null]);
+
   const modifiedCount = useMemo(() => {
     if (!settings || !form) return 0;
     let count = 0;
@@ -94,11 +155,12 @@ export function SettingsPage({
     if (form.deploy_mode !== settings.deploy_mode) count++;
     if (form.main_save_id !== settings.main_save_id) count++;
     if (form.cf_api_key.trim() !== '' || clearApiKey) count++;
-    if (form.download_concurrency !== (settings.download_concurrency || 4)) count++;
+    if (form.canvas_sniffer_logging !== Boolean(settings.canvas_sniffer_logging)) count++;
     if (form.watcher_enabled !== settings.watcher_enabled) count++;
     if (form.downloads_dir !== settings.downloads_dir) count++;
     if (form.game_executable !== (settings.game_executable || '')) count++;
     if (form.prelaunch_check_enabled !== settings.prelaunch_check_enabled) count++;
+    if (form.orphan_mod_alerts !== (settings.orphan_mod_alerts ?? true)) count++;
     if (form.lock_writes_when_running !== settings.lock_writes_when_running) count++;
     return count;
   }, [settings, form, clearApiKey]);
@@ -136,11 +198,12 @@ export function SettingsPage({
       vault_dir: form.vault_dir,
       deploy_mode: form.deploy_mode,
       main_save_id: form.main_save_id,
-      download_concurrency: form.download_concurrency,
+      canvas_sniffer_logging: form.canvas_sniffer_logging,
       watcher_enabled: form.watcher_enabled,
       downloads_dir: form.downloads_dir,
       game_executable: form.game_executable,
       prelaunch_check_enabled: form.prelaunch_check_enabled,
+      orphan_mod_alerts: form.orphan_mod_alerts,
       lock_writes_when_running: form.lock_writes_when_running,
     };
     if (clearApiKey) {
@@ -158,7 +221,7 @@ export function SettingsPage({
   };
 
   return (
-    <div className="px-8 py-6">
+    <div ref={containerRef} className="px-8 py-6">
       <div className="max-w-[1160px] mx-auto flex items-start gap-8">
         {/* 左侧页内锚点导航 (~180px) */}
         <aside className="hidden md:flex w-[180px] shrink-0 sticky top-6 flex-col gap-1">
@@ -168,7 +231,12 @@ export function SettingsPage({
               <a
                 key={anchor.id}
                 href={`#${anchor.id}`}
-                onClick={() => setActiveAnchor(anchor.id)}
+                onClick={(e) => {
+                  e.preventDefault();
+                  clickLockUntilRef.current = Date.now() + 400;
+                  setActiveAnchor(anchor.id);
+                  document.getElementById(anchor.id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                }}
                 className={`px-3 py-2 rounded-xl text-[13px] transition-colors ${
                   active
                     ? 'bg-zinc-200/70 text-zinc-900 font-semibold'
@@ -502,7 +570,7 @@ export function SettingsPage({
               </div>
 
               <div className="flex items-center justify-between gap-2 flex-wrap pt-0.5 text-[11px] text-zinc-500">
-                <span>免费申请并仅保存在本机，用于商店浏览、缺失模组解析与直链下载。</span>
+                <span>免费申请并仅保存在本机，用于商店浏览、模组元数据与缺失依赖解析。</span>
                 <a
                   href="https://console.curseforge.com/"
                   target="_blank"
@@ -526,38 +594,15 @@ export function SettingsPage({
             </div>
 
             <div className="flex items-center justify-between gap-4">
-              <span className="text-[13px] font-medium text-zinc-900">多线程下载并发数</span>
-              <div className="inline-flex items-center h-8 rounded-full border border-zinc-200/90 bg-white overflow-hidden">
-                <button
-                  type="button"
-                  onClick={() =>
-                    setForm({
-                      ...form,
-                      download_concurrency: Math.max(1, form.download_concurrency - 1),
-                    })
-                  }
-                  className="w-8 h-full flex items-center justify-center text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 transition-colors"
-                  aria-label="减少并发数"
-                >
-                  <Minus className="w-3.5 h-3.5" />
-                </button>
-                <span className="px-3 text-[12px] font-medium text-zinc-900 min-w-[60px] text-center tabular-nums">
-                  {form.download_concurrency} 线程
-                </span>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setForm({
-                      ...form,
-                      download_concurrency: Math.min(8, form.download_concurrency + 1),
-                    })
-                  }
-                  className="w-8 h-full flex items-center justify-center text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 transition-colors"
-                  aria-label="增加并发数"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                </button>
+              <div>
+                <p className="text-[13px] font-medium text-zinc-900">Canvas 嗅探诊断日志</p>
+                <p className="mt-1 text-xs text-zinc-500">默认关闭。仅在排查 Canvas 作品前置识别异常时开启，开启后记录脱敏诊断日志并在「作品助手」底部显示复制入口。</p>
               </div>
+              <ToggleSwitch
+                checked={form.canvas_sniffer_logging}
+                onChange={(next) => setForm({ ...form, canvas_sniffer_logging: next })}
+                ariaLabel="Canvas 嗅探诊断日志"
+              />
             </div>
 
             <div className="pt-3 border-t border-zinc-100 flex flex-col gap-2.5">
@@ -580,7 +625,7 @@ export function SettingsPage({
                 className="w-full h-[34px] px-3 rounded-xl bg-white border border-zinc-200/90 text-[13px] text-zinc-900 font-mono placeholder:text-zinc-400 focus:outline-none focus:border-zinc-900 transition-colors"
               />
               <p className="text-[12px] text-zinc-500">
-                自动识别新下载的 .zip 与 .pak 模组包，匹配待下载提示后自动解压并备份至安全库。
+                自动识别手动下载的 Patreon 或社区 .zip 与 .pak 模组包并备份至安全库。
               </p>
             </div>
           </section>
@@ -607,6 +652,20 @@ export function SettingsPage({
                 checked={form.prelaunch_check_enabled}
                 onChange={(next) => setForm({ ...form, prelaunch_check_enabled: next })}
                 ariaLabel="启动前自动检查安全库"
+              />
+            </div>
+
+            <div className="pt-3 border-t border-zinc-100 flex items-center justify-between gap-4">
+              <div className="flex flex-col gap-0.5">
+                <span className="text-[13px] font-medium text-zinc-900">零引用模组提醒</span>
+                <span className="text-[12px] text-zinc-500">
+                  开启时在总览页展示零引用模组数量提醒；关闭后隐藏提醒，仍可在「备份与修复」页手动查看与清理。
+                </span>
+              </div>
+              <ToggleSwitch
+                checked={form.orphan_mod_alerts}
+                onChange={(next) => setForm({ ...form, orphan_mod_alerts: next })}
+                ariaLabel="零引用模组提醒"
               />
             </div>
 

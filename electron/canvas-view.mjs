@@ -9,8 +9,9 @@
  * The view is NEVER destroyed on hide() — it stays attached and only toggles visibility so
  * login sessions, scroll position and in-page JS state survive tab switching.
  */
-import { WebContentsView, session, shell } from 'electron';
+import { WebContentsView, app, session, shell } from 'electron';
 import { randomUUID } from 'node:crypto';
+import { appendFile, mkdir, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -18,6 +19,7 @@ import {
   buildMainWorldSnifferScript,
   extractCanvasId,
   isInzoiUrl,
+  matchesCanvasSniff,
   mergeDependencySnapshot,
 } from './canvas-sniffer.mjs';
 
@@ -26,6 +28,18 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const CANVAS_HOME_URL = 'https://canvas.playinzoi.com';
 export const CANVAS_PARTITION = 'persist:inzoi-web';
 export const STATE_CHANNEL = 'zoikit:canvas:state';
+const LOG_LIMIT = 200;
+const LOG_FILE_BYTES = 1024 * 1024;
+const DIAGNOSTIC_SOURCES = new Map([
+  ['route-change', 'dom'], ['dom-scan', 'dom'], ['dom-response', 'dom'],
+  ['ws-frame', 'ws'], ['fetch-response', 'fetch'], ['xhr-response', 'xhr'], ['cache-hit', 'cache'],
+]);
+// Report recognized schema keys. Unknown keys may themselves contain user data.
+const DIAGNOSTIC_KEYS = new Set([
+  'data', 'result', 'payload', 'body', 'items', 'list', 'creation', 'creations', 'gallery',
+  'id', 'canvasId', 'creationId', 'galleryNo', 'referer', 'sourceId', 'recommendations',
+  'relatedCreations', 'mods', 'usedMods', 'modInfo', 'modList', 'dependencies', 'status',
+].map((key) => key.toLowerCase()));
 
 /** Hosts (or suffixes) whose popups must stay inside an Electron window for OAuth/SSO to work. */
 const AUTH_OR_INZOI_HOST_SUFFIXES = [
@@ -133,13 +147,75 @@ export class CanvasViewManager {
     this.dependencies = mergeDependencySnapshot(null, {});
     this.sniffToken = randomUUID();
     this.sniffScript = buildMainWorldSnifferScript(this.sniffToken);
+    this.logPath = path.join(app.getPath('userData'), 'logs', 'canvas-sniffer.log');
+    this.loggingEnabled = false;
+    this.logEntries = [];
+    this.pendingLogLines = [];
+    this.writingLogs = false;
+    this.lastPageDiagnostic = new Map();
   }
 
   getDependencies() {
     return this.dependencies;
   }
 
-  _updateDependencies(dependencies = [], reset = false) {
+  setLoggingEnabled(enabled) {
+    this.loggingEnabled = Boolean(enabled);
+    if (!this.loggingEnabled) {
+      this.pendingLogLines.length = 0;
+      this.lastPageDiagnostic.clear();
+    }
+    return this.loggingEnabled;
+  }
+
+  getLogs() {
+    if (!this.loggingEnabled) return null;
+    const entries = [...this.logEntries];
+    return { logPath: this.logPath, entries, text: entries.map((entry) => JSON.stringify(entry)).join('\n') };
+  }
+
+  _log(event, url, fields = {}) {
+    if (!this.loggingEnabled) return;
+    const canvasId = extractCanvasId(url);
+    const entry = {
+      ts: new Date().toISOString(), event, canvasId,
+      url: canvasId ? new URL(url).origin + new URL(url).pathname : null,
+      source: 'main', ...fields,
+    };
+    this.logEntries.push(entry);
+    if (this.logEntries.length > LOG_LIMIT) this.logEntries.shift();
+    this.pendingLogLines.push(JSON.stringify(entry) + '\n');
+    if (this.pendingLogLines.length > LOG_LIMIT) this.pendingLogLines.shift();
+    if (!this.writingLogs) void this._flushLogs();
+  }
+
+  async _flushLogs() {
+    this.writingLogs = true;
+    try {
+      await mkdir(path.dirname(this.logPath), { recursive: true });
+      let size = await stat(this.logPath).then((file) => file.size, (error) => {
+        if (error.code === 'ENOENT') return 0;
+        throw error;
+      });
+      while (this.loggingEnabled && this.pendingLogLines.length) {
+        const batch = this.pendingLogLines.splice(0).join('');
+        const bytes = Buffer.byteLength(batch);
+        if (size + bytes > LOG_FILE_BYTES) {
+          await writeFile(this.logPath, batch);
+          size = bytes;
+        } else {
+          await appendFile(this.logPath, batch);
+          size += bytes;
+        }
+      }
+    } catch (error) {
+      this.logger?.warn?.('[canvas] diagnostic log write failed:', error?.code);
+    } finally {
+      this.writingLogs = false;
+    }
+  }
+
+  _updateDependencies(dependencies = [], reset = false, unavailableCount = 0, authorName = '') {
     const contents = this.view?.webContents;
     if (!contents || contents.isDestroyed()) return;
     const canvasUrl = contents.getURL();
@@ -148,9 +224,12 @@ export class CanvasViewManager {
       canvasUrl,
       title: contents.getTitle(),
       dependencies,
+      unavailableCount,
+      authorName,
     });
     if (JSON.stringify(next) === JSON.stringify(this.dependencies)) return;
     this.dependencies = next;
+    this._log('deps-updated', canvasUrl, { acceptedCount: next.dependencies.length });
     if (this.mainWindow && !this.mainWindow.isDestroyed()) {
       this.mainWindow.webContents.send(CANVAS_DEPS_CHANNEL, next);
     }
@@ -160,8 +239,38 @@ export class CanvasViewManager {
     const contents = this.view?.webContents;
     if (!contents || event.sender !== contents || event.senderFrame !== contents.mainFrame) return;
     const url = contents.getURL();
-    if (!extractCanvasId(url) || payload?.pageUrl !== url || !Array.isArray(payload.dependencies)) return;
-    this._updateDependencies(payload.dependencies.slice(0, 256));
+    if (payload?.diagnostic) {
+      if (!this.loggingEnabled) return;
+      const { event: name, rawCount, acceptedCount, droppedReason, keys } = payload.diagnostic;
+      const source = DIAGNOSTIC_SOURCES.get(name);
+      const canvasId = extractCanvasId(url);
+      if (!source || !isInzoiUrl(url) || canvasId !== extractCanvasId(payload.pageUrl)) return;
+      const now = Date.now();
+      const previous = this.lastPageDiagnostic.get(name);
+      if (previous?.canvasId === canvasId && now - previous.now < 200) return;
+      this.lastPageDiagnostic.set(name, { canvasId, now });
+      const count = (value) => Number.isInteger(value) && value >= 0 ? Math.min(value, 10000) : undefined;
+      const safeKeys = Array.isArray(keys) ? keys.slice(0, 16).map((key) =>
+        typeof key === 'string' && DIAGNOSTIC_KEYS.has(key.toLowerCase()) ? key.toLowerCase() : '(other)') : [];
+      this._log(name, url, {
+        source, rawCount: count(rawCount), acceptedCount: count(acceptedCount),
+        droppedReason: ['no-current-dependencies', 'unmatched-text'].includes(droppedReason) ? droppedReason : undefined,
+        ...(safeKeys.length && { keys: safeKeys }),
+      });
+      return;
+    }
+    if (!matchesCanvasSniff(url, payload?.pageUrl) || !Array.isArray(payload.dependencies)) {
+      this._log('drop-sniff', url, { droppedReason: 'route-mismatch-or-invalid-snapshot' });
+      return;
+    }
+    const accepted = mergeDependencySnapshot(null, {
+      canvasId: extractCanvasId(url), dependencies: payload.dependencies.slice(0, 256),
+    }).dependencies;
+    this._log('accept-sniff', url, {
+      rawCount: Math.min(payload.dependencies.length, 256), acceptedCount: accepted.length,
+      samples: accepted.flatMap(({ slug }) => slug && slug.length <= 80 ? [slug] : []).slice(0, 5),
+    });
+    this._updateDependencies(accepted, false, payload.unavailableCount, payload.authorName);
   }
 
   getSnifferScript(event) {
@@ -288,11 +397,15 @@ export class CanvasViewManager {
       }
     });
     view.webContents.on('did-navigate', () => {
+      this._log('navigate', view.webContents.getURL());
       injectSniffer(true);
       this._emitState();
     });
     view.webContents.on('did-navigate-in-page', (_event, _url, isMainFrame) => {
       if (!isMainFrame) return;
+      this._log('did-navigate-in-page', view.webContents.getURL());
+      // Preserve a snapshot already accepted for the new creation. Re-running the
+      // installed script also replays any snapshot IPC received before getURL caught up.
       injectSniffer();
       this._emitState();
     });

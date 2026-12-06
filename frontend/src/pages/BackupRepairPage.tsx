@@ -13,7 +13,7 @@ interface BackupRepairPageProps {
   onCleanupTemp: () => Promise<void>;
   onCreateBackup: () => Promise<void>;
   onRestoreBackup: (filename: string) => Promise<void>;
-  onCleanupOrphans: (itemIds: string[]) => Promise<void>;
+  onCleanupOrphans: (itemIds: string[], deleteBackup: boolean) => Promise<void>;
 }
 
 function formatBytes(bytes: number): string {
@@ -69,6 +69,7 @@ export function BackupRepairPage({
   );
   const [confirmRollback, setConfirmRollback] = useState<BackupRecord | null>(null);
   const [confirmCleanOrphans, setConfirmCleanOrphans] = useState(false);
+  const [deleteBackup, setDeleteBackup] = useState(true);
   const [showGhosts, setShowGhosts] = useState(false);
 
   const effectiveSelectedIds = useMemo(() => {
@@ -166,7 +167,7 @@ export function BackupRepairPage({
                 </h2>
                 <p className="text-[12px] text-zinc-500 tabular-nums">
                   {health.managed_at_risk_count} 项官方目录未迁移备份 · {health.temp_remnants.length}{' '}
-                  个临时残骸 · {health.ghost_library_entries.length} 条失效索引记录
+                  项临时内容 · {health.ghost_library_entries.length} 条失效索引记录
                 </p>
               </div>
               <div className="flex items-center gap-2 flex-wrap">
@@ -186,7 +187,7 @@ export function BackupRepairPage({
                   onClick={() => void onCleanupTemp()}
                   className="h-8 px-4 rounded-full bg-white border border-zinc-200/90 text-zinc-800 hover:bg-zinc-100 text-[12px] font-medium transition-colors disabled:opacity-50"
                 >
-                  清理临时残骸 ({health.temp_remnants.length})
+                  清理临时内容 ({health.temp_remnants.length})
                 </button>
               </div>
             </div>
@@ -195,7 +196,7 @@ export function BackupRepairPage({
               <div className="divide-y divide-zinc-100">
                 {officialAtRiskMods.length === 0 && health.temp_remnants.length === 0 ? (
                   <div className="px-5 py-6 text-[12px] text-zinc-400 flex items-center justify-between">
-                    <span>游戏官方模组目录无未迁移备份项或临时残骸。</span>
+                    <span>游戏官方模组目录无未迁移备份项或临时内容。</span>
                     {health.ghost_library_entries.length > 0 && (
                       <span className="px-2 py-0.5 rounded bg-zinc-100 text-zinc-600 text-[11px] tabular-nums">
                         {health.ghost_library_entries.length} 条失效索引记录
@@ -225,7 +226,7 @@ export function BackupRepairPage({
                       >
                         <span className="text-[13px] text-zinc-900 truncate font-mono">{remnant}</span>
                         <span className="px-2 py-0.5 rounded bg-amber-50 border border-amber-200/80 text-amber-700 text-[11px] font-medium shrink-0">
-                          残留临时目录
+                          临时目录
                         </span>
                       </div>
                     ))}
@@ -280,15 +281,15 @@ export function BackupRepairPage({
             </div>
           </section>
 
-          {/* 卡片 3：modstate.json 滚动快照历史 */}
+          {/* 卡片 3：模组配置快照历史 */}
           <section className="bg-white rounded-xl border border-zinc-200/90 flex flex-col justify-between">
             <div className="flex flex-col gap-3 p-5 pb-4">
               <div className="flex flex-col gap-1 min-w-0">
                 <h2 className="text-[16px] font-semibold text-zinc-900">
-                  modstate.json 滚动快照历史
+                  模组配置快照历史
                 </h2>
                 <p className="text-[12px] text-zinc-500 tabular-nums">
-                  自动保留最近 30 份原子快照 · 当前已存 {backups.length} 份
+                  每次修改模组开关或加载顺序前自动保存（最多 30 份），异常时可一键回滚 · 已存 {backups.length} 份
                 </p>
               </div>
               <div className="flex items-center gap-2 flex-wrap">
@@ -362,7 +363,10 @@ export function BackupRepairPage({
                 <button
                   type="button"
                   disabled={busyAction !== null || effectiveSelectedIds.length === 0}
-                  onClick={() => setConfirmCleanOrphans(true)}
+                  onClick={() => {
+                    setDeleteBackup(true);
+                    setConfirmCleanOrphans(true);
+                  }}
                   className="h-8 px-3.5 rounded-full bg-white border border-rose-500 text-rose-600 hover:bg-rose-50 text-[12px] font-medium transition-colors shrink-0 tabular-nums disabled:opacity-40 disabled:cursor-not-allowed"
                 >
                   清理选中 ({effectiveSelectedIds.length})
@@ -412,8 +416,8 @@ export function BackupRepairPage({
       {/* 回滚确认弹窗 */}
       <ConfirmDialog
         open={confirmRollback !== null}
-        title="回滚 modstate.json 快照"
-        description={`确定将当前 modstate.json 恢复为「${
+        title="回滚模组配置快照"
+        description={`确定将当前模组启用与排序配置 恢复为「${
           confirmRollback ? formatDateTime(confirmRollback.created_at) : ''
         }」吗？回滚前会自动为当前状态保存一份新快照。`}
         confirmLabel="确认回滚"
@@ -432,17 +436,31 @@ export function BackupRepairPage({
       <ConfirmDialog
         open={confirmCleanOrphans}
         title={`清理 ${effectiveSelectedIds.length} 个零引用模组`}
-        description="这些模组未被任何本地存档或 Canvas 预设引用。确认后将从安全库及游戏目录中移除。"
+        description={
+          deleteBackup
+            ? '这些模组未被任何本地存档或 Canvas 预设引用。确认后将从游戏目录移除，并永久删除安全库原件备份。'
+            : '将从游戏目录卸载并设为停用，同时保留安全库原件备份（不会触发修复/恢复提示）。'
+        }
         confirmLabel="确认清理"
-        confirmTone="danger"
+        confirmTone={deleteBackup ? 'danger' : 'primary'}
         busy={busyAction !== null}
         onCancel={() => setConfirmCleanOrphans(false)}
         onConfirm={() => {
           const ids = [...effectiveSelectedIds];
           setConfirmCleanOrphans(false);
-          void onCleanupOrphans(ids);
+          void onCleanupOrphans(ids, deleteBackup);
         }}
-      />
+      >
+        <label className="flex items-center gap-2 text-zinc-900">
+          <input
+            type="checkbox"
+            checked={deleteBackup}
+            onChange={(event) => setDeleteBackup(event.target.checked)}
+            className="accent-zinc-900"
+          />
+          同时删除安全库备份
+        </label>
+      </ConfirmDialog>
     </div>
   );
 }

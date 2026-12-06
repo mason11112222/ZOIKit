@@ -3,6 +3,8 @@ import type {
   BackupRecord,
   BackupRestoreResult,
   CanvasDependencyCheckResponse,
+  CanvasPresetMetaRecord,
+  CanvasPresetMetaRequest,
   CurseForgeCategoriesResponse,
   CurseForgeModDetail,
   CurseForgeSearchResponse,
@@ -26,6 +28,8 @@ import type {
   ScanSnapshot,
   SettingsPublic,
   SettingsUpdate,
+  PresetBatchDeleteResult,
+  PresetDeleteResult,
   TempCleanupResult,
   VaultItemRecord,
   WatcherHintRecord,
@@ -313,6 +317,27 @@ export function restoreModstateBackup(filename: string): Promise<BackupRestoreRe
 
 export function cleanupTempRemnants(): Promise<TempCleanupResult> {
   return request<TempCleanupResult>('/api/maintenance/cleanup-temp', { method: 'POST' });
+}
+
+export function deleteLocalPreset(presetKey: string): Promise<PresetDeleteResult> {
+  return request<PresetDeleteResult>('/api/presets/delete', {
+    method: 'POST',
+    ...jsonBody({ preset_key: presetKey }),
+  });
+}
+
+export function deleteLocalPresetsBatch(presetKeys: string[]): Promise<PresetBatchDeleteResult> {
+  return request<PresetBatchDeleteResult>('/api/presets/delete-batch', {
+    method: 'POST',
+    ...jsonBody({ preset_keys: presetKeys }),
+  });
+}
+
+export function upsertCanvasPresetMeta(meta: CanvasPresetMetaRequest): Promise<CanvasPresetMetaRecord> {
+  return request<CanvasPresetMetaRecord>('/api/canvas/preset-meta', {
+    method: 'POST',
+    ...jsonBody(meta),
+  });
 }
 
 export function startDownloads(modIds?: number[], concurrency?: number): Promise<DownloadBatchStatus> {

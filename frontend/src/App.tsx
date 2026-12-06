@@ -19,7 +19,6 @@ import { SavesPage } from './pages/SavesPage';
 import { SettingsPage } from './pages/SettingsPage';
 import type {
   BackupRecord,
-  CurseForgeStoreMod,
   DownloadStatusResponse,
   ModProfileRecord,
   ModRecord,
@@ -50,11 +49,16 @@ interface PendingGuard {
 export function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('overview');
   const [pendingCanvasUrl, setPendingCanvasUrl] = useState<string | null>(null);
+  const [initialSelectedPresetKey, setInitialSelectedPresetKey] = useState<string | null>(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
 
   const [snapshot, setSnapshot] = useState<ScanSnapshot | null>(null);
   const [scanVersion, setScanVersion] = useState(0);
   const [settings, setSettings] = useState<SettingsPublic | null>(null);
+  const snifferLoggingEnabled = Boolean(settings?.canvas_sniffer_logging);
+  useEffect(() => {
+    void window.desktopApi?.canvas?.setLoggingEnabled?.(snifferLoggingEnabled)?.catch(console.error);
+  }, [snifferLoggingEnabled]);
   const [profiles, setProfiles] = useState<ModProfileRecord[]>([]);
   const [backups, setBackups] = useState<BackupRecord[]>([]);
   const [downloadStatus, setDownloadStatus] = useState<DownloadStatusResponse | null>(null);
@@ -107,6 +111,10 @@ export function App() {
     setWatcherStatus(watchRes);
     prevDownloadRunningRef.current = dlRes.running;
     prevWatcherIngestedRef.current = watchRes.ingested_count;
+  }, []);
+
+  const refreshPresetSnapshot = useCallback(() => {
+    void api.getScan().then((scan) => setSnapshot(scan)).catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -442,7 +450,7 @@ export function App() {
       const record = await api.createModstateBackup();
       const updated = await api.listBackups();
       setBackups(updated);
-      notify(`已创建 modstate.json 快照：${record.filename}`, 'success');
+      notify(`已创建模组配置快照 ${record.filename}`, 'success');
     } catch (err) {
       notify(err instanceof Error ? err.message : '创建快照失败', 'error');
     } finally {
@@ -453,8 +461,8 @@ export function App() {
   const handleRestoreBackup = async (filename: string) => {
     await runGuardedWrite(
       'restore-backup',
-      '回滚 modstate.json 快照',
-      '将用历史快照覆盖当前 modstate.json 并同步 .pak 部署',
+      '回滚模组配置快照',
+      '将恢复历史模组启用与排序配置，并同步 .pak 模组的启停状态',
       async () => {
         const res = await api.restoreModstateBackup(filename);
         await refreshAll(true);
@@ -463,52 +471,89 @@ export function App() {
     );
   };
 
+  const openCanvasUrl = (url: string) => {
+    setPendingCanvasUrl(url);
+    setActiveTab('canvas-community');
+  };
+
+  const handleDeletePreset = async (preset: PresetRecord) => {
+    await runGuardedWrite(
+      'delete-preset',
+      '删除预设',
+      `将删除本地预设「${preset.title}」的目录`,
+      async () => {
+        const res = await api.deleteLocalPreset(preset.preset_key);
+        await refreshAll(true);
+        if (!res.deleted) {
+          notify(`未能删除本地预设：${preset.title}`, 'error');
+          return;
+        }
+        notify(`已删除本地预设：${preset.title}`, 'success');
+      },
+    );
+  };
+
+  const handleDeletePresetsBatch = async (keys: string[], onDeleted: () => void) => {
+    await runGuardedWrite(
+      'delete-presets-batch',
+      '批量删除预设',
+      `将删除选中的 ${keys.length} 个本地预设文件夹`,
+      async () => {
+        const result = await api.deleteLocalPresetsBatch(keys);
+        const failed = Object.keys(result.failed).length;
+        const summary = `已删除 ${result.deleted_count} 个本地预设${failed ? `，${failed} 个删除失败` : ''}`;
+        try {
+          await refreshAll(true);
+          notify(summary, failed ? 'error' : 'success');
+        } catch {
+          notify(`${summary}。列表刷新失败，请重新扫描。`, 'error');
+        } finally {
+          onDeleted();
+        }
+      },
+    );
+  };
+
   const handleCleanupTemp = async () => {
     await runGuardedWrite(
       'cleanup-temp',
-      '清理临时残骸',
-      '将移除游戏模组目录中的临时残骸文件',
+      '清理临时内容',
+      '将移除游戏模组目录中的临时内容',
       async () => {
         const res = await api.cleanupTempRemnants();
         await refreshAll(true);
-        notify(`已清理 ${res.removed_count} 个临时残骸`, 'success');
+        if (res.failed?.length) {
+          notify(`已清理 ${res.removed_count} 项，仍有 ${res.failed.length} 项无法删除（可能被占用）：${res.failed.join('、')}`, 'error');
+        } else if (res.removed_count === 0) {
+          notify('未发现可清理的临时内容', 'info');
+        } else {
+          notify(`已清理 ${res.removed_count} 项临时内容`, 'success');
+        }
       },
     );
   };
 
-  const handleCleanupOrphans = async (itemIds: string[]) => {
+  const handleCleanupOrphans = async (itemIds: string[], deleteBackup: boolean) => {
     await runGuardedWrite(
       'cleanup-orphans',
       '清理零引用模组',
-      '将移除选中的零引用安全库模组及部署文件',
+      deleteBackup ? '将移除选中模组的部署文件及安全库备份' : '将卸载并停用选中的零引用模组',
       async () => {
-        const res = await api.cleanupOrphans({ item_ids: itemIds, undeploy: true, dry_run: false });
+        const res = await api.cleanupOrphans({
+          item_ids: itemIds,
+          undeploy: true,
+          dry_run: false,
+          delete_backup: deleteBackup,
+        });
         await refreshAll(true);
-        notify(`已清理 ${res.removed_count} 个零引用模组`, 'success');
+        notify(
+          deleteBackup
+            ? `已清理 ${res.removed_count} 个零引用模组（含安全库备份）`
+            : `已卸载并停用 ${res.removed_count} 个零引用模组（保留安全库备份）`,
+          'success',
+        );
       },
     );
-  };
-
-  const handleStartDownloads = async (modIds?: number[], syncMetadata = false) => {
-    setBusyAction('download');
-    try {
-      if (syncMetadata && modIds?.length && settings?.cf_api_key_configured) {
-        const sync = await api.syncCurseForge(modIds);
-        if (sync.error) notify(sync.error, 'info');
-      }
-      const batch = await api.startDownloads(modIds, settings?.download_concurrency ?? 4);
-      setDownloadStatus({ running: batch.running, batch });
-      prevDownloadRunningRef.current = batch.running;
-      if (batch.total === 0) {
-        notify('没有可直链下载的缺失项，请先同步元数据或前往网页手动获取', 'info');
-      } else {
-        notify(`已启动后台下载队列（共 ${batch.total} 项）`, 'success');
-      }
-    } catch (err) {
-      notify(err instanceof Error ? err.message : '启动下载队列失败', 'error');
-    } finally {
-      setBusyAction(null);
-    }
   };
 
   const handleEnableCanvasDependencies = async (projectNames: string[], hasVaultOnly: boolean) => {
@@ -566,62 +611,6 @@ export function App() {
       notify(err instanceof Error ? err.message : '扫描目录失败', 'error');
     } finally {
       setBusyAction(null);
-    }
-  };
-
-  const handleOpenWebAndHint = async (mod: ModRecord) => {
-    try {
-      if (!watcherStatus?.running) {
-        const started = await api.toggleWatcher(true);
-        setWatcherStatus(started);
-      }
-      await api.addWatcherHint({
-        ugc_id: mod.ugc_id,
-        display_name: mod.name,
-        filename: mod.latest_file_name ?? '',
-        project_name: mod.project_name ?? '',
-      });
-      const updated = await api.getWatcherStatus();
-      setWatcherStatus(updated);
-      const url = mod.cf_url || (mod.ugc_id ? `https://www.curseforge.com/projects/${mod.ugc_id}` : '');
-      if (url) window.open(url, '_blank', 'noopener,noreferrer');
-      notify(`已为「${mod.name}」登记监听提示并打开下载页`, 'success');
-    } catch (err) {
-      notify(err instanceof Error ? err.message : '登记监听提示失败', 'error');
-    }
-  };
-
-  const handleInstallStoreMod = async (mod: CurseForgeStoreMod, fileId?: number | null) => {
-    setBusyAction('store-install');
-    try {
-      const batch = await api.installCurseForgeMod(mod.ugc_id, fileId);
-      setDownloadStatus({ running: batch.running, batch });
-      prevDownloadRunningRef.current = batch.running;
-      notify(`已将「${mod.name}」加入后台下载并自动备份至安全库`, 'success');
-    } catch (err) {
-      notify(err instanceof Error ? err.message : '安装模组失败', 'error');
-    } finally {
-      setBusyAction(null);
-    }
-  };
-
-  const handleOpenWebStoreMod = async (mod: CurseForgeStoreMod) => {
-    try {
-      if (!watcherStatus?.running) {
-        const started = await api.toggleWatcher(true);
-        setWatcherStatus(started);
-      }
-      await api.addWatcherHint({
-        ugc_id: mod.ugc_id,
-        display_name: mod.name,
-        filename: mod.latest_file_name ?? '',
-      });
-      setWatcherStatus(await api.getWatcherStatus());
-      const url = mod.website_url || `https://www.curseforge.com/projects/${mod.ugc_id}`;
-      window.open(url, '_blank', 'noopener,noreferrer');
-      notify(`已登记「${mod.name}」下载监听并打开网页`, 'success');
-    } catch (err) {
-      notify(err instanceof Error ? err.message : '打开网页失败', 'error');
     }
   };
 
@@ -741,17 +730,6 @@ export function App() {
     }
   };
 
-  const handleCopyText = (text: string, label: string) => {
-    if (navigator.clipboard) {
-      void navigator.clipboard.writeText(text).then(
-        () => notify(`已复制${label}：${text}`, 'success'),
-        () => notify('复制失败，请手动复制', 'error'),
-      );
-    } else {
-      notify(`${label}：${text}`, 'info');
-    }
-  };
-
   const sidebarCounts = useMemo(() => {
     const localMods = snapshot
       ? snapshot.mods.filter((m) => m.presence !== 'missing').length
@@ -831,8 +809,8 @@ export function App() {
               {activeTab === 'overview' && (
                 <OverviewPage
                   snapshot={snapshot}
+                  orphanModAlerts={settings?.orphan_mod_alerts}
                   profiles={profiles}
-                  downloadStatus={downloadStatus}
                   busyAction={busyAction}
                   onNavigate={setActiveTab}
                   onFixAllIssues={handleFixAllIssues}
@@ -850,12 +828,17 @@ export function App() {
                   pendingUrl={pendingCanvasUrl}
                   onConsumePendingUrl={() => setPendingCanvasUrl(null)}
                   presetsCount={snapshot.health.total_presets}
+                  localPresets={snapshot.presets}
+                  onPresetMetaUpdated={refreshPresetSnapshot}
+                  onOpenLocalPreset={(presetKey) => {
+                    setInitialSelectedPresetKey(presetKey);
+                    setActiveTab('canvas-presets');
+                  }}
                   overlayBlocked={hasGlobalOverlay}
                   onNavigate={setActiveTab}
                   scanVersion={scanVersion}
                   actionBusy={Boolean(busyAction)}
-                  downloadRunning={Boolean(downloadStatus?.running)}
-                  onDownloadMissing={(ids) => handleStartDownloads(ids, true)}
+                  snifferLoggingEnabled={snifferLoggingEnabled}
                   onEnableAndDeploy={handleEnableCanvasDependencies}
                 />
               )}
@@ -864,9 +847,6 @@ export function App() {
                 <CurseForgeStorePage
                   snapshot={snapshot}
                   apiKeyConfigured={Boolean(settings?.cf_api_key_configured)}
-                  busyAction={busyAction}
-                  onInstallStoreMod={handleInstallStoreMod}
-                  onOpenWebStoreMod={handleOpenWebStoreMod}
                   onNavigate={setActiveTab}
                 />
               )}
@@ -891,13 +871,13 @@ export function App() {
 
               {activeTab === 'canvas-presets' && (
                 <CanvasPresetsPage
-                  onOpenCanvasUrl={(url) => {
-                    setPendingCanvasUrl(url);
-                    setActiveTab('canvas-community');
-                  }}
+                  onOpenCanvasUrl={openCanvasUrl}
+                  onDeletePresetsBatch={handleDeletePresetsBatch}
+                  initialSelectedPresetKey={initialSelectedPresetKey}
+                  onConsumeInitialPresetKey={() => setInitialSelectedPresetKey(null)}
+                  onDeletePreset={handleDeletePreset}
                   snapshot={snapshot}
                   busyAction={busyAction}
-                  onStartDownloads={handleStartDownloads}
                   onEnableOnlyPresetMods={handleEnableOnlyPresetMods}
                 />
               )}
@@ -923,16 +903,14 @@ export function App() {
               {activeTab === 'missing' && (
                 <MissingCenterPage
                   snapshot={snapshot}
-                  downloadStatus={downloadStatus}
                   watcherStatus={watcherStatus}
-                  downloadConcurrency={settings?.download_concurrency ?? 4}
                   busyAction={busyAction}
-                  onStartDownloads={handleStartDownloads}
+                  onSyncMetadata={handleSyncCurseForge}
+                  onOpenCanvasUrl={openCanvasUrl}
+                  onDeletePreset={handleDeletePreset}
                   onToggleWatcher={handleToggleWatcher}
                   onScanWatcherNow={handleScanWatcherNow}
-                  onOpenWebAndHint={handleOpenWebAndHint}
                   onUploadBindMod={handleUploadBindMod}
-                  onCopyText={handleCopyText}
                   onOpenPath={handleOpenPath}
                 />
               )}
@@ -1018,7 +996,7 @@ export function App() {
       {toast && (
         <div className={`pointer-events-none fixed right-5 z-50 flex items-center gap-2 px-4 py-2.5 rounded-full bg-zinc-900 text-white shadow-lg text-[13px] max-w-md ${activeTab === 'canvas-community' && getDesktopApi()?.canvas ? 'top-3' : 'bottom-5'}`}>
           <ToastIcon tone={toast.tone} />
-          <span className="truncate">{toast.message}</span>
+          <span className="min-w-0 break-all">{toast.message}</span>
         </div>
       )}
     </div>

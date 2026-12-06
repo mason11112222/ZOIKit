@@ -48,7 +48,28 @@ export interface CanvasSniffedState {
   canvasId: string | null;
   canvasUrl: string | null;
   title: string;
+  authorName?: string;
   dependencies: CanvasSniffedDependency[];
+  unavailableCount?: number;
+}
+
+export interface CanvasSnifferLogEntry {
+  ts: string;
+  event: string;
+  canvasId: string | null;
+  url: string | null;
+  source: 'ws' | 'fetch' | 'xhr' | 'dom' | 'cache' | 'main';
+  rawCount?: number;
+  acceptedCount?: number;
+  droppedReason?: string;
+  keys?: string[];
+  samples?: string[];
+}
+
+export interface CanvasSnifferLogs {
+  logPath: string;
+  entries: CanvasSnifferLogEntry[];
+  text: string;
 }
 
 /**
@@ -70,6 +91,8 @@ export interface DesktopCanvasApi {
   getState: () => Promise<CanvasViewState>;
   onStateChange: (listener: (state: CanvasViewState) => void) => () => void;
   getDependencies?: () => Promise<CanvasSniffedState | null>;
+  setLoggingEnabled?: (enabled: boolean) => Promise<boolean>;
+  getLogs?: () => Promise<CanvasSnifferLogs | null>;
   onDependenciesChange?: (listener: (state: CanvasSniffedState) => void) => () => void;
 }
 

@@ -13,7 +13,6 @@ import {
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import type {
-  DownloadStatusResponse,
   ModProfileRecord,
   NavTab,
   ScanSnapshot,
@@ -22,8 +21,8 @@ import type {
 
 interface OverviewPageProps {
   snapshot: ScanSnapshot;
+  orphanModAlerts?: boolean;
   profiles: ModProfileRecord[];
-  downloadStatus: DownloadStatusResponse | null;
   busyAction: string | null;
   onNavigate: (tab: NavTab) => void;
   onFixAllIssues: () => Promise<void>;
@@ -55,8 +54,8 @@ function formatRelativeTime(iso: string): string {
 
 export function OverviewPage({
   snapshot,
+  orphanModAlerts = true,
   profiles,
-  downloadStatus,
   busyAction,
   onNavigate,
   onFixAllIssues,
@@ -100,8 +99,8 @@ export function OverviewPage({
     [vault_items],
   );
 
-  const directMissingCount = health.direct_downloadable_missing_count;
-  const webMissingCount = Math.max(0, health.missing_cf_mods - directMissingCount);
+  const affectedPresets = snapshot.presets.filter((preset) => preset.missing_mod_ids.length > 0).length;
+  const affectedSaves = saves.filter((save) => save.missing_count > 0).length;
 
   const recentVaultItems = useMemo(() => {
     return [...vault_items]
@@ -118,24 +117,6 @@ export function OverviewPage({
     () => mods.filter((m) => m.presence === 'managed_at_risk'),
     [mods],
   );
-
-  const batch = downloadStatus?.batch ?? null;
-  const activeDownloadItem = useMemo(() => {
-    if (!batch) return null;
-    return (
-      batch.items.find((i) => i.status === 'downloading' || i.status === 'ingesting') ??
-      batch.items.find((i) => i.status === 'queued') ??
-      batch.items[0] ??
-      null
-    );
-  }, [batch]);
-
-  const queuedItems = useMemo(() => {
-    if (!batch) return [];
-    return batch.items
-      .filter((i) => i.status === 'queued' && i.ugc_id !== activeDownloadItem?.ugc_id)
-      .slice(0, 2);
-  }, [batch, activeDownloadItem]);
 
   return (
     <div className="px-8 py-6">
@@ -154,7 +135,7 @@ export function OverviewPage({
                       开玩前体检：发现 {issueCount} 项异常待处理
                     </h2>
                     <span className="text-[11px] text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full font-medium">
-                      modstate.json 已同步
+                      模组启用与排序配置已同步
                     </span>
                   </div>
                   <p className="text-[12px] text-zinc-600">
@@ -236,7 +217,7 @@ export function OverviewPage({
                     安全库部署正常，仍有 {health.missing_cf_mods} 项缺失前置待补齐
                   </h2>
                   <span className="text-[11px] text-emerald-700 bg-emerald-50 border border-emerald-200/70 px-2 py-0.5 rounded-full font-medium">
-                    modstate.json 已同步
+                    模组启用与排序配置已同步
                   </span>
                 </div>
                 <p className="text-[12px] text-zinc-600 tabular-nums">
@@ -265,7 +246,7 @@ export function OverviewPage({
                     开玩前体检通过：安全库与模组部署全部就绪
                   </h2>
                   <span className="text-[11px] text-emerald-700 bg-emerald-50 border border-emerald-200/70 px-2 py-0.5 rounded-full font-medium">
-                    modstate.json 已同步
+                    模组启用与排序配置已同步
                   </span>
                 </div>
                 <p className="text-[12px] text-zinc-600 tabular-nums">
@@ -468,7 +449,7 @@ export function OverviewPage({
             </div>
           </div>
 
-          {/* 卡片 4：缺失补齐中心 */}
+          {/* 卡片 4：缺失补齐 */}
           <div className="relative h-[126px] group hover:z-30">
             <div
               onClick={() => onNavigate('missing')}
@@ -477,7 +458,7 @@ export function OverviewPage({
               <div className="flex flex-col gap-3">
                 <div className="flex items-center justify-between w-full">
                   <span className="text-[13px] font-medium text-zinc-500 group-hover:text-zinc-900 transition-colors">
-                    缺失补齐中心
+                    缺失补齐
                   </span>
                   <ArrowRight className="w-4 h-4 text-zinc-300 group-hover:text-zinc-700 group-hover:translate-x-0.5 transition-all" />
                 </div>
@@ -487,7 +468,7 @@ export function OverviewPage({
                   </span>
                 </div>
                 <span className="text-[12px] text-zinc-400 tabular-nums">
-                  {directMissingCount} 可直链下载 · {webMissingCount} 需网页获取
+                  {health.missing_cf_mods} 个缺失模组 · 涉及 {affectedPresets} 个预设、{affectedSaves} 个存档
                 </span>
               </div>
 
@@ -516,10 +497,10 @@ export function OverviewPage({
 
         {/* 区块 C — 两栏非对称网格 (左侧 2/3，右侧 1/3) */}
         <section className="grid grid-cols-1 lg:grid-cols-3 gap-5">
-          {/* 左侧面板 (2/3)：最近入库与状态动态 */}
+          {/* 左侧面板 (2/3)：最近入库与状态 */}
           <div className="lg:col-span-2 bg-white border border-zinc-200/90 rounded-xl flex flex-col">
             <div className="px-5 py-3.5 border-b border-zinc-100 flex items-center justify-between">
-              <h3 className="text-[14px] font-semibold text-zinc-900">最近入库与状态动态</h3>
+              <h3 className="text-[14px] font-semibold text-zinc-900">最近入库与状态</h3>
               <button
                 type="button"
                 onClick={() => onNavigate('local-mods')}
@@ -531,7 +512,7 @@ export function OverviewPage({
 
             {recentVaultItems.length === 0 ? (
               <div className="px-5 py-12 text-center text-[13px] text-zinc-400">
-                安全库暂无已备份模组，可前往「本地模组」拖入备份或从「CurseForge 商店」一键安装。
+                安全库暂无已备份模组，可前往「本地模组」拖入第三方模组包，或在游戏同步订阅后前往「备份与修复」备份。
               </div>
             ) : (
               <div className="divide-y divide-zinc-100">
@@ -620,98 +601,6 @@ export function OverviewPage({
 
           {/* 右侧栏 (1/3) */}
           <div className="lg:col-span-1 flex flex-col gap-5">
-            {/* 上方卡片：后台下载队列 */}
-            <div className="bg-white border border-zinc-200/90 rounded-xl p-4 flex flex-col gap-3">
-              <div className="flex items-center justify-between px-1">
-                <h3 className="text-[14px] font-semibold text-zinc-900">后台下载队列</h3>
-                {batch ? (
-                  <span className="text-[11px] font-medium text-zinc-400 tabular-nums">
-                    {batch.completed} / {batch.total}
-                  </span>
-                ) : (
-                  <span className="text-[11px] text-zinc-400">空闲</span>
-                )}
-              </div>
-
-              {batch && activeDownloadItem ? (
-                <div className="flex flex-col gap-2.5 px-1">
-                  <div className="flex flex-col gap-1.5">
-                    <div className="flex items-center justify-between text-[12px] gap-2">
-                      <span className="font-medium text-zinc-800 truncate">
-                        {activeDownloadItem.name}
-                      </span>
-                      <span className="text-zinc-500 tabular-nums shrink-0">
-                        {activeDownloadItem.total_bytes && activeDownloadItem.total_bytes > 0
-                          ? `${Math.min(
-                              100,
-                              Math.round(
-                                (activeDownloadItem.bytes_downloaded /
-                                  activeDownloadItem.total_bytes) *
-                                  100,
-                              ),
-                            )}%`
-                          : activeDownloadItem.status === 'completed'
-                            ? '已完成'
-                            : activeDownloadItem.status === 'ingesting'
-                              ? '入库中'
-                              : activeDownloadItem.status === 'failed'
-                                ? '失败'
-                                : '处理中'}
-                      </span>
-                    </div>
-                    <div className="w-full h-[4px] rounded-full bg-zinc-100 overflow-hidden">
-                      <div
-                        className="h-full rounded-full bg-zinc-900 transition-all duration-300"
-                        style={{
-                          width: `${
-                            batch.total > 0
-                              ? Math.round(((batch.completed + batch.failed + batch.skipped) / batch.total) * 100)
-                              : 0
-                          }%`,
-                        }}
-                      />
-                    </div>
-                    <div className="flex items-center justify-between text-[11px] text-zinc-400 tabular-nums">
-                      <span>
-                        已完成 {batch.completed} · 跳过 {batch.skipped} · 失败 {batch.failed}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => onNavigate('missing')}
-                        className="text-zinc-600 hover:text-zinc-900"
-                      >
-                        详情
-                      </button>
-                    </div>
-                  </div>
-
-                  {queuedItems.map((q) => (
-                    <div
-                      key={q.ugc_id}
-                      className="pt-2 border-t border-zinc-100 flex items-center justify-between text-[12px]"
-                    >
-                      <span className="text-zinc-500 truncate pr-2">{q.name}</span>
-                      <span className="text-[11px] text-zinc-400 shrink-0">排队中</span>
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <div className="px-1 py-3 flex items-center justify-between text-[12px] text-zinc-400">
-                  <span>当前无进行中的下载任务</span>
-                  {health.missing_cf_mods > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => onNavigate('missing')}
-                      className="h-7 px-3 rounded-full bg-zinc-100 hover:bg-zinc-200/70 text-zinc-700 text-[11px] font-medium transition-colors"
-                    >
-                      去补齐
-                    </button>
-                  )}
-                </div>
-              )}
-            </div>
-
-            {/* 下方卡片：维护快捷动作 */}
             <div className="bg-white border border-zinc-200/90 rounded-xl p-4 flex flex-col gap-2">
               <h3 className="text-[14px] font-semibold text-zinc-900 px-1 mb-1">维护快捷动作</h3>
               <div className="flex flex-col gap-0.5">
@@ -743,7 +632,7 @@ export function OverviewPage({
                   <div className="flex items-center gap-2.5">
                     <History className="w-4 h-4 text-zinc-400 group-hover:text-zinc-700" />
                     <span className="text-[13px] text-zinc-700 group-hover:text-zinc-900">
-                      立即备份 modstate.json
+                      立即备份模组配置
                     </span>
                   </div>
                   <ChevronRight className="w-4 h-4 text-zinc-300 group-hover:text-zinc-500" />
@@ -758,7 +647,7 @@ export function OverviewPage({
                     <Trash2 className="w-4 h-4 text-zinc-400 group-hover:text-zinc-700" />
                     <span className="text-[13px] text-zinc-700 group-hover:text-zinc-900">
                       扫描并清理零引用模组
-                      {health.orphan_vault_count > 0 ? ` (${health.orphan_vault_count})` : ''}
+                      {orphanModAlerts && health.orphan_vault_count > 0 ? ` (${health.orphan_vault_count})` : ''}
                     </span>
                   </div>
                   <ChevronRight className="w-4 h-4 text-zinc-300 group-hover:text-zinc-500" />

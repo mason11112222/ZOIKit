@@ -284,10 +284,15 @@ def cleanup_orphan_vault_items(
             skipped_referenced.append(item.item_id)
             continue
         if not req.dry_run:
-            if not vault.delete_item(item.item_id, undeploy=req.undeploy):
+            if req.delete_backup:
+                removed = vault.delete_item(item.item_id, undeploy=req.undeploy)
+            else:
+                removed = vault.undeploy_item(item.item_id)
+            if not removed:
                 continue
         removed_items.append(item.item_id)
-        freed_bytes += int(item.size_bytes or 0)
+        if req.delete_backup:
+            freed_bytes += int(item.size_bytes or 0)
     return OrphanCleanupResult(
         removed_count=len(removed_items),
         freed_bytes=freed_bytes,

@@ -12,7 +12,7 @@ from typing import Any, TypeVar, Union
 from urllib.parse import quote
 
 from backend.config import RuntimePaths, load_settings, resolve_vault_dir
-from backend.curseforge import SOURCE_API, fallback_url
+from backend.curseforge import SOURCE_API, SOURCE_NOT_FOUND, SOURCE_RESTRICTED, fallback_url
 from backend.db import Database
 from backend.models import (
     AppSettings,
@@ -1308,11 +1308,19 @@ def build_presets(
     presences: dict[str, ModPresence],
     textures: set[str],
     printer3d: set[str],
+    canvas_meta: dict[str, tuple[str, int]],
+    cf_cache: dict[int, CurseForgeMeta],
 ) -> list[PresetRecord]:
     records: list[PresetRecord] = []
     for preset in presets:
+        author_name, cached_unavailable_count = canvas_meta.get(preset.preset_id.lower(), ("", 0))
         missing_mod_ids = [
             ugc_id for ugc_id in preset.mod_ids if not on_disk(presences.get(ugc_key(ugc_id), ModPresence.missing))
+        ]
+        unavailable_mod_ids = [
+            ugc_id
+            for ugc_id in missing_mod_ids
+            if (meta := cf_cache.get(ugc_id)) is not None and meta.source in (SOURCE_NOT_FOUND, SOURCE_RESTRICTED)
         ]
         missing_textures = missing_assets(preset.texture_deps, textures)
         missing_3d = missing_assets(preset.printer3d_deps, printer3d)
@@ -1323,7 +1331,9 @@ def build_presets(
                 category=preset.category,
                 is_deferred=preset.is_deferred,
                 title=preset.title,
-                author=preset.author,
+                author=author_name or preset.author,
+                unavailable_mod_count=max(cached_unavailable_count, len(unavailable_mod_ids)),
+                unavailable_mod_ids=unavailable_mod_ids,
                 has_thumbnail=preset.has_thumbnail,
                 thumbnail_url=preset_thumbnail_url(preset.preset_key) if preset.has_thumbnail else None,
                 health=compute_preset_health(preset.is_deferred, missing_mod_ids, missing_textures, missing_3d),
@@ -1551,9 +1561,11 @@ def scan(
         if agg.ugc_id is not None
     }
     save_records = build_save_records(
-        save_sources, main_save_id, aggregates, project_to_ugc, disk, identities, presences
+        save_sources, main_save_id, aggregates, project_to_ugc, disk, identities, presences,
     )
-    preset_records = build_presets(preset_docs, presences, textures, printer3d)
+    preset_records = build_presets(
+        preset_docs, presences, textures, printer3d, db.list_canvas_preset_meta(), cf_mods,
+    )
     main_save_keys = {
         entry.key for record in save_records if record.save_id == main_save_id for entry in record.mods
     }

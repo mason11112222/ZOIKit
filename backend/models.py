@@ -58,8 +58,10 @@ class AppSettings(BaseModel):
     watcher_enabled: bool = False
     active_profile_id: str = ""
     game_executable: str = ""
+    canvas_sniffer_logging: bool = False
     download_concurrency: int = Field(default=4, ge=1, le=8)
     prelaunch_check_enabled: bool = True
+    orphan_mod_alerts: bool = True
     lock_writes_when_running: bool = True
 
 
@@ -75,8 +77,10 @@ class SettingsUpdate(BaseModel):
     watcher_enabled: bool | None = None
     active_profile_id: str | None = None
     game_executable: str | None = None
+    canvas_sniffer_logging: bool | None = None
     download_concurrency: int | None = Field(default=None, ge=1, le=8)
     prelaunch_check_enabled: bool | None = None
+    orphan_mod_alerts: bool | None = None
     lock_writes_when_running: bool | None = None
 
 
@@ -95,8 +99,10 @@ class SettingsPublic(BaseModel):
     watcher_enabled: bool = False
     active_profile_id: str = ""
     game_executable: str = ""
+    canvas_sniffer_logging: bool = False
     download_concurrency: int = 4
     prelaunch_check_enabled: bool = True
+    orphan_mod_alerts: bool = True
     lock_writes_when_running: bool = True
 
 
@@ -151,6 +157,39 @@ class SaveRecord(BaseModel):
     mods: list[SaveModEntry] = Field(default_factory=list)
 
 
+class CanvasPresetMetaRequest(BaseModel):
+    preset_id: str
+    author_name: str | None = None
+    unavailable_count: int | None = None
+
+
+class CanvasPresetMetaRecord(BaseModel):
+    preset_id: str
+    author_name: str
+    unavailable_count: int
+
+
+class PresetBatchDeleteRequest(BaseModel):
+    preset_keys: list[str]
+
+
+class PresetBatchDeleteResult(BaseModel):
+    deleted_keys: list[str]
+    failed: dict[str, str]
+    deleted_count: int
+
+
+class PresetDeleteRequest(BaseModel):
+    preset_key: str
+
+
+class PresetDeleteResult(BaseModel):
+    preset_key: str
+    preset_id: str
+    deleted: bool
+    path: str
+
+
 class PresetRecord(BaseModel):
     preset_key: str
     preset_id: str
@@ -158,6 +197,8 @@ class PresetRecord(BaseModel):
     is_deferred: bool = False
     title: str
     author: str = ""
+    unavailable_mod_count: int = 0
+    unavailable_mod_ids: list[int] = Field(default_factory=list)
     has_thumbnail: bool = False
     thumbnail_url: str | None = None
     health: PresetHealth
@@ -456,6 +497,7 @@ class OrphanCleanupRequest(BaseModel):
     item_ids: list[str] | None = None
     undeploy: bool = True
     dry_run: bool = False
+    delete_backup: bool = True
 
 
 class OrphanCleanupResult(BaseModel):
@@ -515,6 +557,7 @@ class BackupRestoreResult(BaseModel):
 class TempCleanupResult(BaseModel):
     removed_count: int
     removed: list[str] = Field(default_factory=list)
+    failed: list[str] = Field(default_factory=list)
 
 
 class ProfileDiffResult(BaseModel):

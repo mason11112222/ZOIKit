@@ -14,10 +14,10 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as api from '../api';
+import { openExternalUrl } from '../desktop';
 import type {
   CurseForgeCategory,
   CurseForgeModDetail,
-  CurseForgeModFile,
   CurseForgeStoreMod,
   NavTab,
   ScanSnapshot,
@@ -42,13 +42,11 @@ const SORT_OPTIONS = [
 ] as const;
 
 const PAGE_SIZE = 20;
+const WEB_ACTION_CLASS = 'inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-zinc-200 bg-white px-3 text-[12px] font-medium text-zinc-700 hover:bg-zinc-100';
 
 interface CurseForgeStorePageProps {
   snapshot: ScanSnapshot;
   apiKeyConfigured: boolean;
-  busyAction: string | null;
-  onInstallStoreMod: (mod: CurseForgeStoreMod, fileId?: number | null) => Promise<void>;
-  onOpenWebStoreMod: (mod: CurseForgeStoreMod) => Promise<void>;
   onNavigate: (tab: NavTab) => void;
 }
 
@@ -73,27 +71,6 @@ function formatBytes(bytes?: number | null): string {
   if (!bytes || bytes <= 0) return '';
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-/** 兼容后端 `file_length` 与潜在 `file_size` 两种字段命名。 */
-function getFileBytes(file: CurseForgeModFile): number | null {
-  const bytes = (file as { file_size?: number | null }).file_size ?? file.file_length;
-  return typeof bytes === 'number' ? bytes : null;
-}
-
-/**
- * Windows 优先的默认文件选择：先找名称含 win/windows 且不含 mac 的文件，
- * 其次找任何非 mac 文件，最后回退到列表第一个文件。
- */
-function pickPreferredFileId(files: CurseForgeModFile[]): number | null {
-  const MAC_RE = /\bmac|macos|osx|darwin\b/i;
-  const WIN_RE = /\bwin|windows\b/i;
-  const label = (f: CurseForgeModFile) => `${f.file_name} ${f.display_name}`;
-  const windowsFile = files.find((f) => WIN_RE.test(label(f)) && !MAC_RE.test(label(f)));
-  if (windowsFile) return windowsFile.file_id;
-  const nonMacFile = files.find((f) => !MAC_RE.test(label(f)));
-  if (nonMacFile) return nonMacFile.file_id;
-  return files[0]?.file_id ?? null;
 }
 
 function stripHtml(html: string): string {
@@ -137,10 +114,7 @@ function matchCategory(
 
 interface StoreModCardProps {
   mod: CurseForgeStoreMod;
-  busyAction: string | null;
   onOpenDetail: (mod: CurseForgeStoreMod) => void;
-  onInstallStoreMod: (mod: CurseForgeStoreMod, fileId?: number | null) => Promise<void>;
-  onOpenWebStoreMod: (mod: CurseForgeStoreMod) => Promise<void>;
 }
 
 /**
@@ -149,12 +123,9 @@ interface StoreModCardProps {
  */
 function StoreModCard({
   mod,
-  busyAction,
   onOpenDetail,
-  onInstallStoreMod,
-  onOpenWebStoreMod,
 }: StoreModCardProps) {
-  const canDirect = mod.allow_mod_distribution !== false;
+  const websiteUrl = mod.website_url;
   return (
     <div className="store-card relative h-[258px] group hover:z-30">
       {/* 以垂直中心为锚点向外放大，悬浮不推动周围卡片 */}
@@ -188,7 +159,7 @@ function StoreModCard({
           <div className="grid grid-rows-[0fr] opacity-0 group-hover:grid-rows-[1fr] group-hover:opacity-100 transition-all duration-200 ease-out">
             <div className="overflow-hidden">
               <p className="text-[11px] text-zinc-500 line-clamp-2 leading-relaxed pt-1">
-                {mod.summary || '点击查看模组详情与历史版本'}
+                {mod.summary || '点击查看模组详情'}
               </p>
               <div className="flex items-center gap-1 text-[10px] text-zinc-400 pt-1.5 tabular-nums">
                 <Clock className="w-3 h-3" />
@@ -212,26 +183,19 @@ function StoreModCard({
 
           {/* 悬浮展开：快捷操作 */}
           <div className="grid grid-rows-[0fr] opacity-0 group-hover:grid-rows-[1fr] group-hover:opacity-100 transition-all duration-200 ease-out">
-            <div className="overflow-hidden pt-0 group-hover:pt-2">
-              <button
-                type="button"
-                disabled={busyAction !== null}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  if (canDirect) {
-                    void onInstallStoreMod(mod);
-                  } else {
-                    void onOpenWebStoreMod(mod);
-                  }
-                }}
-                className={`w-full h-7 rounded-full text-[11px] font-medium transition-colors disabled:opacity-50 ${
-                  canDirect
-                    ? 'bg-zinc-900 text-white hover:bg-zinc-800'
-                    : 'bg-white border border-zinc-200/90 text-zinc-700 hover:bg-zinc-100 hover:text-zinc-900'
-                }`}
-              >
-                {canDirect ? '一键安装' : '前往网页下载'}
-              </button>
+            <div className="flex flex-wrap gap-1.5 overflow-hidden pt-0 group-hover:pt-2">
+              {websiteUrl && (
+                <button
+                  type="button"
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    void openExternalUrl(websiteUrl);
+                  }}
+                  className="h-7 rounded-full border border-zinc-200 px-3 text-[11px] font-medium text-zinc-700 hover:bg-zinc-100"
+                >
+                  去网页订阅
+                </button>
+              )}
             </div>
           </div>
         </div>
@@ -247,20 +211,14 @@ function RecommendationShelf({
   title,
   subtitle,
   items,
-  busyAction,
   onViewAll,
   onOpenDetail,
-  onInstallStoreMod,
-  onOpenWebStoreMod,
 }: {
   title: string;
   subtitle: string;
   items: CurseForgeStoreMod[];
-  busyAction: string | null;
   onViewAll: () => void;
   onOpenDetail: (mod: CurseForgeStoreMod) => void;
-  onInstallStoreMod: (mod: CurseForgeStoreMod, fileId?: number | null) => Promise<void>;
-  onOpenWebStoreMod: (mod: CurseForgeStoreMod) => Promise<void>;
 }) {
   const trackRef = useRef<HTMLDivElement | null>(null);
   const scrollBy = (delta: number) => {
@@ -311,10 +269,7 @@ function RecommendationShelf({
           <div key={mod.ugc_id} className="w-[196px] shrink-0">
             <StoreModCard
               mod={mod}
-              busyAction={busyAction}
               onOpenDetail={onOpenDetail}
-              onInstallStoreMod={onInstallStoreMod}
-              onOpenWebStoreMod={onOpenWebStoreMod}
             />
           </div>
         ))}
@@ -359,11 +314,9 @@ function ShelfSkeleton() {
 export function CurseForgeStorePage({
   snapshot,
   apiKeyConfigured,
-  busyAction,
-  onInstallStoreMod,
-  onOpenWebStoreMod,
   onNavigate,
 }: CurseForgeStorePageProps) {
+  const guideRef = useRef<HTMLDialogElement>(null);
   const [categories, setCategories] = useState<CurseForgeCategory[]>([]);
   const [activeFilter, setActiveFilter] = useState<OfficialFilterKey>('all');
   const [sortField, setSortField] = useState<number>(2);
@@ -379,7 +332,6 @@ export function CurseForgeStorePage({
   const [selectedMod, setSelectedMod] = useState<CurseForgeStoreMod | null>(null);
   const [detail, setDetail] = useState<CurseForgeModDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
-  const [selectedFileId, setSelectedFileId] = useState<number | null>(null);
 
   // 首页横向推荐架（最新捏人 / 热门建造），仅在默认发现页展示
   const [cazShelf, setCazShelf] = useState<CurseForgeStoreMod[]>([]);
@@ -496,15 +448,10 @@ export function CurseForgeStorePage({
   const openDetail = async (mod: CurseForgeStoreMod) => {
     setSelectedMod(mod);
     setDetail(null);
-    setSelectedFileId(mod.latest_file_id);
     setDetailLoading(true);
     try {
       const res = await api.getCurseForgeModDetail(mod.ugc_id);
       setDetail(res);
-      const preferredFileId = pickPreferredFileId(res.files);
-      if (preferredFileId !== null) {
-        setSelectedFileId(preferredFileId);
-      }
     } catch {
       /* 使用基础卡片信息降级展示 */
     } finally {
@@ -521,8 +468,43 @@ export function CurseForgeStorePage({
     setPageIndex(0);
   };
 
+  const webActions = (
+    <div className="ml-auto flex flex-wrap items-center gap-2">
+      <button type="button" onClick={() => guideRef.current?.showModal()} className={WEB_ACTION_CLASS}>
+        <HelpCircle className="h-3.5 w-3.5" />
+        绑定与订阅指南
+      </button>
+    </div>
+  );
+  const subscriptionGuide = (
+    <dialog
+      ref={guideRef}
+      aria-labelledby="cf-subscription-guide-title"
+      className="m-auto max-h-[calc(100%-2rem)] w-[calc(100%-2rem)] max-w-lg overflow-y-auto rounded-xl border border-zinc-200 bg-white p-5 text-zinc-900 backdrop:bg-zinc-950/35"
+    >
+      <div className="flex items-center justify-between gap-3">
+        <h2 id="cf-subscription-guide-title" className="text-[15px] font-semibold">CurseForge 账号绑定与订阅指南</h2>
+        <form method="dialog">
+          <button type="submit" aria-label="关闭指南" className="flex h-7 w-7 items-center justify-center rounded-full text-zinc-500 hover:bg-zinc-100">
+            <X className="h-4 w-4" />
+          </button>
+        </form>
+      </div>
+      <ol className="mt-4 list-decimal space-y-3 pl-5 text-[13px] leading-relaxed text-zinc-700">
+        <li>在系统默认浏览器（如 Chrome 或 Edge）中登录 CurseForge，在账号设置（Connected Accounts）中绑定 Steam 账号。</li>
+        <li>从本页商店打开模组网页，或直接在官网浏览，点击 <strong>Subscribe（订阅）</strong>。订阅可在网页上完成，省去在游戏里逐级查找。</li>
+        <li>启动 inZOI，打开游戏内模组页，同步下载已订阅的模组。下载完成后，可在 ZOIKit 的「备份与修复」中一键备份至安全库，防止游戏清空模组。</li>
+      </ol>
+      <p className="mt-4 rounded-xl border border-zinc-200 bg-zinc-50 p-3 text-[12px] leading-relaxed text-zinc-600">
+        在 Canvas 网页预约下载预设后，进游戏会自动下载预设并弹出前置下载窗口，无需逐个订阅前置模组。
+      </p>
+    </dialog>
+  );
+
   if (!apiKeyConfigured) {
     return (
+      <>
+      <div className="flex border-b border-zinc-200/90 bg-white px-8 py-4">{webActions}</div>
       <div className="px-8 py-14 flex items-center justify-center">
         <div className="max-w-md w-full bg-white border border-zinc-200/90 rounded-2xl p-6 text-center space-y-4">
           <div className="w-11 h-11 rounded-xl bg-zinc-100 flex items-center justify-center mx-auto text-zinc-700">
@@ -531,7 +513,7 @@ export function CurseForgeStorePage({
           <div className="space-y-1.5">
             <h2 className="text-[16px] font-semibold text-zinc-900">尚未配置 CurseForge API Key</h2>
             <p className="text-[13px] text-zinc-500 leading-relaxed">
-              配置 CurseForge 官方 API Key 后，即可在此直接搜索、筛选分类、查看详情并一键下载安装模组至安全库。
+              配置 CurseForge 官方 API Key 后，即可搜索模组、筛选分类、查看详情并前往网页订阅。
             </p>
           </div>
           <div className="flex items-center justify-center gap-2.5 flex-wrap">
@@ -554,16 +536,19 @@ export function CurseForgeStorePage({
           </div>
         </div>
       </div>
+      {subscriptionGuide}
+      </>
     );
   }
 
   const activeMod = detail?.mod ?? selectedMod;
   const activeFiles = detail?.files ?? [];
+  const localActiveMod = activeMod ? localModByUgc.get(activeMod.ugc_id) : undefined;
   const activeDescription = detail?.description_html
     ? stripHtml(detail.description_html)
     : activeMod?.summary ?? '';
   const activeDeps =
-    activeFiles.find((f) => f.file_id === selectedFileId)?.dependencies ??
+    activeFiles.find((f) => f.file_id === activeMod?.latest_file_id)?.dependencies ??
     activeMod?.dependencies ??
     [];
 
@@ -576,6 +561,7 @@ export function CurseForgeStorePage({
 
   return (
     <div className="flex flex-col h-full overflow-hidden">
+      {subscriptionGuide}
       {/* 顶部筛选与搜索工具栏 */}
       <div className="relative z-30 px-8 py-4 border-b border-zinc-200/90 flex flex-col gap-3 shrink-0 bg-white">
         <div className="flex flex-wrap items-center justify-between gap-4">
@@ -603,6 +589,7 @@ export function CurseForgeStorePage({
               搜索
             </button>
           </form>
+          {webActions}
 
           {/* 排序与分页 */}
           <div className="flex items-center gap-3 flex-wrap">
@@ -759,11 +746,8 @@ export function CurseForgeStorePage({
                 title="最新捏人"
                 subtitle="最新发布"
                 items={cazShelf}
-                busyAction={busyAction}
                 onViewAll={() => viewAllInShelf('create a zoi', 11)}
                 onOpenDetail={(mod) => void openDetail(mod)}
-                onInstallStoreMod={onInstallStoreMod}
-                onOpenWebStoreMod={onOpenWebStoreMod}
               />
             )}
             {showShelves && buildShelf.length > 0 && (
@@ -771,11 +755,8 @@ export function CurseForgeStorePage({
                 title="热门建造"
                 subtitle="热度精选"
                 items={buildShelf}
-                busyAction={busyAction}
                 onViewAll={() => viewAllInShelf('build mode', 2)}
                 onOpenDetail={(mod) => void openDetail(mod)}
-                onInstallStoreMod={onInstallStoreMod}
-                onOpenWebStoreMod={onOpenWebStoreMod}
               />
             )}
             {showShelves && (hasShelves || shelfLoadingVisible) && (
@@ -792,10 +773,7 @@ export function CurseForgeStorePage({
                 <StoreModCard
                   key={mod.ugc_id}
                   mod={mod}
-                  busyAction={busyAction}
                   onOpenDetail={(m) => void openDetail(m)}
-                  onInstallStoreMod={onInstallStoreMod}
-                  onOpenWebStoreMod={onOpenWebStoreMod}
                 />
               ))}
             </div>
@@ -854,9 +832,11 @@ export function CurseForgeStorePage({
                     {cat}
                   </span>
                 ))}
-                <span className="px-2.5 py-0.5 rounded-full bg-zinc-100 text-zinc-600 text-[11px] font-medium">
-                  {activeMod.allow_mod_distribution === false ? '禁直链（需网页）' : '支持直链'}
-                </span>
+                {localActiveMod && localActiveMod.presence !== 'missing' && (
+                  <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-medium text-emerald-700">
+                    {localActiveMod.presence === 'vault_only' ? '安全库待部署' : '已安装'}
+                  </span>
+                )}
                 {activeMod.game_versions[0] && (
                   <span className="px-2.5 py-0.5 rounded-full bg-zinc-100 text-zinc-600 text-[11px] font-medium tabular-nums">
                     {activeMod.game_versions[0]}
@@ -865,48 +845,16 @@ export function CurseForgeStorePage({
               </div>
             </div>
 
-            {/* 版本下拉与安装主按钮 */}
-            <div className="flex flex-col gap-2.5">
-              {activeFiles.length > 0 && (
-                <select
-                  value={selectedFileId ?? ''}
-                  onChange={(e) => setSelectedFileId(Number(e.target.value) || null)}
-                  className="w-full h-8 px-3 rounded-xl border border-zinc-200/90 bg-white text-[12px] text-zinc-900 focus:outline-none focus:border-zinc-900"
-                >
-                  {activeFiles.map((f, idx) => {
-                    const sizeText = formatBytes(getFileBytes(f));
-                    const dateText = f.file_date ? formatDateShort(f.file_date) : '';
-                    return (
-                      <option key={f.file_id} value={f.file_id}>
-                        {`${f.display_name || f.file_name}${sizeText ? ' · ' + sizeText : ''}${dateText ? ' · ' + dateText : ''}${idx === 0 ? ' (最新)' : ''}`}
-                      </option>
-                    );
-                  })}
-                </select>
-              )}
-
-              {activeMod.allow_mod_distribution !== false ? (
-                <button
-                  type="button"
-                  disabled={busyAction !== null}
-                  onClick={() => void onInstallStoreMod(activeMod, selectedFileId)}
-                  className="w-full h-9 rounded-full bg-zinc-900 text-white hover:bg-zinc-800 text-[12px] font-medium flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50"
-                >
-                  <Download className="w-4 h-4" />
-                  <span>一键安装并备份至安全库</span>
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  disabled={busyAction !== null}
-                  onClick={() => void onOpenWebStoreMod(activeMod)}
-                  className="w-full h-9 rounded-full bg-white border border-zinc-300 text-zinc-900 hover:bg-zinc-100 text-[12px] font-medium flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50"
-                >
-                  <ExternalLink className="w-4 h-4" />
-                  <span>打开网页并登记下载监听</span>
-                </button>
-              )}
-            </div>
+            {activeMod.website_url && (
+              <button
+                type="button"
+                onClick={() => void openExternalUrl(activeMod.website_url)}
+                className="flex h-9 items-center justify-center gap-1.5 rounded-full bg-zinc-900 text-xs font-medium text-white hover:bg-zinc-800"
+              >
+                <ExternalLink className="h-4 w-4" />
+                去网页订阅
+              </button>
+            )}
 
             {/* 前置子依赖 */}
             {activeDeps.length > 0 && (
@@ -952,7 +900,7 @@ export function CurseForgeStorePage({
               {detailLoading ? (
                 <div className="flex items-center gap-2 text-[12px] text-zinc-400">
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  <span>正在加载模组详情与历史版本...</span>
+                  <span>正在加载模组详情...</span>
                 </div>
               ) : (
                 <p className="text-[12px] text-zinc-600 leading-relaxed whitespace-pre-line line-clamp-10">
@@ -966,17 +914,6 @@ export function CurseForgeStorePage({
                     : ''}
                   ugc_id: {activeMod.ugc_id}
                 </span>
-                {activeMod.website_url && (
-                  <a
-                    href={activeMod.website_url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="text-zinc-600 hover:text-zinc-900 inline-flex items-center gap-1"
-                  >
-                    <span>在官网查看</span>
-                    <ExternalLink className="w-3 h-3" />
-                  </a>
-                )}
               </div>
             </div>
           </aside>

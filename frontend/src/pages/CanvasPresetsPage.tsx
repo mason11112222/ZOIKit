@@ -1,14 +1,21 @@
-import { Download, ExternalLink, Globe, HelpCircle, ImageOff, Search, X } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { Check, ExternalLink, Globe, HelpCircle, ImageOff, Search, Trash2, X } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { ConfirmDialog } from '../components/ConfirmDialog';
 import { PresetHealthBadge } from '../components/StatusBadge';
 import { getDesktopApi, openExternalUrl } from '../desktop';
 import type { ModRecord, PresetHealth, PresetRecord, ScanSnapshot } from '../types';
+
+const CARD_SIZE_KEY = 'zoikit:presets:card-size';
+const TOOLBAR_BUTTON = 'h-7 rounded-full border border-zinc-200 px-3 text-[11px] font-medium text-zinc-700 hover:bg-zinc-100 disabled:opacity-50';
 
 interface CanvasPresetsPageProps {
   snapshot: ScanSnapshot;
   busyAction: string | null;
   onOpenCanvasUrl: (url: string) => void;
-  onStartDownloads: (modIds: number[]) => Promise<void>;
+  initialSelectedPresetKey?: string | null;
+  onConsumeInitialPresetKey?: () => void;
+  onDeletePresetsBatch: (keys: string[], onDeleted: () => void) => Promise<void>;
+  onDeletePreset: (preset: PresetRecord) => Promise<void>;
   onEnableOnlyPresetMods: (preset: PresetRecord) => Promise<void>;
 }
 
@@ -16,14 +23,66 @@ export function CanvasPresetsPage({
   snapshot,
   busyAction,
   onOpenCanvasUrl,
-  onStartDownloads,
+  initialSelectedPresetKey,
+  onConsumeInitialPresetKey,
+  onDeletePreset,
+  onDeletePresetsBatch,
   onEnableOnlyPresetMods,
 }: CanvasPresetsPageProps) {
   const hasCanvasView = Boolean(getDesktopApi()?.canvas);
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<'all' | 'appearance' | 'site'>('all');
-  const [healthFilter, setHealthFilter] = useState<'all' | PresetHealth>('all');
-  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [healthFilter, setHealthFilter] = useState<'all' | 'unavailable' | PresetHealth>('all');
+  const [selectedKey, setSelectedKey] = useState(initialSelectedPresetKey ?? null);
+  const [deleteConfirmationOpen, setDeleteConfirmationOpen] = useState(false);
+
+  const [cardSize, setCardSize] = useState<'small' | 'large'>(() => {
+    try {
+      return localStorage.getItem(CARD_SIZE_KEY) === 'large' ? 'large' : 'small';
+    } catch {
+      return 'small';
+    }
+  });
+  const [batchMode, setBatchMode] = useState(false);
+  const [batchSelection, setBatchSelection] = useState<Set<string>>(() => new Set());
+  const [batchConfirmationOpen, setBatchConfirmationOpen] = useState(false);
+  const selectedBatchKeys = snapshot.presets
+    .filter((preset) => batchSelection.has(preset.preset_key))
+    .map((preset) => preset.preset_key);
+
+  function updateCardSize(size: 'small' | 'large') {
+    setCardSize(size);
+    try {
+      localStorage.setItem(CARD_SIZE_KEY, size);
+    } catch {
+      // Storage can be unavailable in the browser.
+    }
+  }
+
+  function exitBatchMode() {
+    setBatchMode(false);
+    setBatchSelection(new Set());
+  }
+
+  function activateCard(key: string) {
+    if (!batchMode) {
+      setSelectedKey(key);
+      return;
+    }
+    setBatchSelection((previous) => {
+      const next = new Set(previous);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }
+
+  useEffect(() => {
+    if (initialSelectedPresetKey) {
+      setSelectedKey(initialSelectedPresetKey);
+      onConsumeInitialPresetKey?.();
+    }
+  }, [initialSelectedPresetKey, onConsumeInitialPresetKey]);
 
   const modByUgc = useMemo(() => {
     const map = new Map<number, ModRecord>();
@@ -40,7 +99,9 @@ export function CanvasPresetsPage({
     let missingMods = 0;
     let deferred = 0;
     let missingAssets = 0;
+    let unavailable = 0;
     for (const p of snapshot.presets) {
+      if ((p.unavailable_mod_count ?? 0) > 0) unavailable++;
       if (p.category === 'site') site++;
       else appearance++;
       if (p.health === 'complete') complete++;
@@ -58,6 +119,7 @@ export function CanvasPresetsPage({
       missingMods,
       deferred,
       missingAssets,
+      unavailable,
     };
   }, [snapshot.presets]);
 
@@ -66,6 +128,7 @@ export function CanvasPresetsPage({
     return snapshot.presets.filter((p) => {
       if (categoryFilter === 'appearance' && p.category === 'site') return false;
       if (categoryFilter === 'site' && p.category !== 'site') return false;
+      if (healthFilter === 'unavailable' && (p.unavailable_mod_count ?? 0) <= 0) return false;
       if (healthFilter === 'complete' && p.health !== 'complete') return false;
       if (healthFilter === 'missing_mods' && p.health !== 'missing_mods') return false;
       if (healthFilter === 'deferred' && !p.is_deferred && p.health !== 'deferred') return false;
@@ -90,6 +153,13 @@ export function CanvasPresetsPage({
     () => snapshot.presets.find((p) => p.preset_key === selectedKey) ?? null,
     [snapshot.presets, selectedKey],
   );
+
+  useEffect(() => {
+    if (selectedKey && !selectedPreset) {
+      setSelectedKey(null);
+      setDeleteConfirmationOpen(false);
+    }
+  }, [selectedKey, selectedPreset]);
 
   return (
     <div className="flex h-full overflow-hidden">
@@ -134,6 +204,31 @@ export function CanvasPresetsPage({
               </div>
             </div>
 
+            <div className="flex flex-wrap items-center gap-2">
+              <div role="group" aria-label="预设卡片尺寸" className="flex items-center rounded-full bg-zinc-100 p-0.5">
+                {(['small', 'large'] as const).map((size) => (
+                  <button
+                    key={size}
+                    type="button"
+                    aria-pressed={cardSize === size}
+                    onClick={() => updateCardSize(size)}
+                    className={`rounded-full px-2.5 py-1 text-[11px] font-medium ${cardSize === size ? 'bg-white text-zinc-900 shadow-xs' : 'text-zinc-600 hover:text-zinc-900'}`}
+                  >
+                    {size === 'small' ? '小图标' : '大图标'}
+                  </button>
+                ))}
+              </div>
+              <button type="button" className={TOOLBAR_BUTTON} aria-pressed={batchMode}
+                disabled={busyAction !== null} onClick={() => {
+                  if (batchMode) exitBatchMode();
+                  else {
+                    setSelectedKey(null);
+                    setBatchMode(true);
+                  }
+                }}>
+                {batchMode ? '退出批量管理' : '批量管理'}
+              </button>
+            </div>
             <div className="text-[12px] text-zinc-500 tabular-nums shrink-0">
               <span className="text-zinc-900 font-medium">{counts.complete}</span> 完整
               <span className="mx-1.5 text-zinc-300">·</span>
@@ -147,6 +242,7 @@ export function CanvasPresetsPage({
                 { id: 'all', label: '全部', dot: '' },
                 { id: 'complete', label: `已完整 ${counts.complete}`, dot: 'bg-emerald-500' },
                 { id: 'missing_mods', label: `缺模组 ${counts.missingMods}`, dot: 'bg-rose-500' },
+                { id: 'unavailable', label: `含失效前置 ${counts.unavailable}`, dot: 'bg-rose-500' },
                 { id: 'deferred', label: `缺前置待补 ${counts.deferred}`, dot: 'bg-amber-500' },
                 {
                   id: 'missing_assets',
@@ -187,6 +283,10 @@ export function CanvasPresetsPage({
                 <div className="space-y-2 leading-relaxed">
                   <div className="flex items-start gap-2">
                     <span className="w-2 h-2 rounded-full bg-rose-500 mt-1.5 shrink-0" />
+                    <p><span className="font-medium text-zinc-900">含失效前置</span> · CurseForge 元数据同步确认缺失的前置模组已删除或受限，或 Canvas 帖子标记了不可用的前置模组。</p>
+                  </div>
+                  <div className="flex items-start gap-2">
+                    <span className="w-2 h-2 rounded-full bg-rose-500 mt-1.5 shrink-0" />
                     <div>
                       <span className="font-medium text-zinc-900">缺模组：</span>
                       位于正常预设目录、游戏内可见，但依赖的 CurseForge 模组尚未装齐，直接套用会出现缺头发/衣服。
@@ -212,26 +312,52 @@ export function CanvasPresetsPage({
           </div>
         </div>
 
+        {batchMode && (
+          <div className="flex flex-wrap gap-2">
+            <button type="button" className={TOOLBAR_BUTTON} disabled={busyAction !== null || !filtered.length}
+              onClick={() => setBatchSelection((previous) => new Set([...previous, ...filtered.map((p) => p.preset_key)]))}>
+              全选当前
+            </button>
+            <button type="button" className={TOOLBAR_BUTTON} disabled={busyAction !== null || !selectedBatchKeys.length}
+              onClick={() => setBatchSelection(new Set())}>
+              取消选择
+            </button>
+            <button type="button" className="h-7 rounded-full bg-rose-600 px-3 text-[11px] font-medium tabular-nums text-white hover:bg-rose-700 disabled:opacity-50"
+              disabled={busyAction !== null || !selectedBatchKeys.length} onClick={() => setBatchConfirmationOpen(true)}>
+              删除选中 ({selectedBatchKeys.length})
+            </button>
+          </div>
+        )}
+
         {/* 4–5 列画廊网格（与 CurseForge 商店密度一致） */}
         {filtered.length === 0 ? (
           <div className="py-16 text-center text-[13px] text-zinc-400">
             没有匹配的 Canvas 预设。
           </div>
         ) : (
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 gap-4 pb-8">
+          <div className={`grid gap-4 pb-8 ${cardSize === 'large' ? 'grid-cols-2 md:grid-cols-3 xl:grid-cols-4' : 'grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5'}`}>
             {filtered.map((preset) => {
-              const isSelected = selectedPreset?.preset_key === preset.preset_key;
+              const isSelected = batchMode ? batchSelection.has(preset.preset_key) : selectedPreset?.preset_key === preset.preset_key;
+              const unavailable = preset.unavailable_mod_count ?? 0;
               return (
-                <div
+                <button
+                  type="button"
                   key={preset.preset_key}
-                  onClick={() => setSelectedKey(preset.preset_key)}
-                  className={`group rounded-xl bg-white overflow-hidden flex flex-col cursor-pointer transition-all duration-200 ${
+                  aria-label={preset.title}
+                  aria-pressed={batchMode ? isSelected : undefined}
+                  onClick={() => activateCard(preset.preset_key)}
+                  className={`group relative rounded-xl text-left bg-white overflow-hidden flex flex-col cursor-pointer transition-all duration-200 ${
                     isSelected
                       ? 'ring-2 ring-zinc-900 border-zinc-900'
                       : 'border border-zinc-200/90 hover:border-zinc-300'
                   }`}
                 >
-                  <div className="relative aspect-square bg-zinc-100 overflow-hidden">
+                  <div className="relative w-full aspect-square bg-zinc-100 overflow-hidden">
+                    {batchMode && (
+                      <span aria-hidden="true" className={`absolute right-2 top-2 z-10 grid h-5 w-5 place-items-center rounded-md border ${isSelected ? 'border-zinc-900 bg-zinc-900 text-white' : 'border-zinc-300 bg-white'}`}>
+                        {isSelected && <Check className="h-3.5 w-3.5" />}
+                      </span>
+                    )}
                     {preset.thumbnail_url ? (
                       <img
                         src={preset.thumbnail_url}
@@ -258,21 +384,37 @@ export function CanvasPresetsPage({
                       </div>
                     </div>
                   </div>
-                  <div className="px-2.5 py-2 flex items-center justify-between gap-2 bg-white">
+                  <div className={`flex w-full flex-wrap items-center justify-between gap-x-2 gap-y-1 bg-white ${cardSize === 'large' ? 'px-3 py-3' : 'px-2.5 py-2'}`}>
                     <div className="text-[11px] text-zinc-500 tabular-nums truncate">
                       {preset.mod_ids.length} 模组 · {preset.texture_deps.length} 贴图 ·{' '}
                       {preset.printer3d_deps.length} 3D
                     </div>
-                    <span className="text-[10px] text-zinc-400 shrink-0">
-                      {preset.category === 'site' ? '建筑' : '人物'}
-                    </span>
+                    {unavailable > 0 && (
+                      <span className="rounded-full bg-rose-50 px-2 py-0.5 text-[10px] tabular-nums text-rose-600">
+                        含 {unavailable} 项失效前置
+                      </span>
+                    )}
                   </div>
-                </div>
+                </button>
               );
             })}
           </div>
         )}
       </div>
+
+      <ConfirmDialog
+        open={batchConfirmationOpen}
+        title="批量删除预设"
+        description={`将删除选中的 ${selectedBatchKeys.length} 个本地预设文件夹。已安装的模组会保留。删除后无法恢复。`}
+        confirmLabel="删除选中预设"
+        confirmTone="danger"
+        busy={busyAction !== null}
+        onCancel={() => setBatchConfirmationOpen(false)}
+        onConfirm={() => {
+          setBatchConfirmationOpen(false);
+          if (selectedBatchKeys.length) void onDeletePresetsBatch(selectedBatchKeys, exitBatchMode);
+        }}
+      />
 
       {/* 浮层滑出预设详情抽屉 */}
       {selectedPreset && (
@@ -336,17 +478,6 @@ export function CanvasPresetsPage({
                     {hasCanvasView ? '在内置 Canvas 打开原帖' : '在 Canvas 打开原帖'}
                   </button>
                 )}
-                {selectedPreset.missing_mod_ids.length > 0 && (
-                  <button
-                    type="button"
-                    disabled={busyAction !== null}
-                    onClick={() => void onStartDownloads(selectedPreset.missing_mod_ids)}
-                    className="flex-1 h-8 px-3 rounded-full bg-zinc-900 hover:bg-zinc-800 text-white text-[12px] font-medium flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50"
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                    <span>一键补齐缺失 ({selectedPreset.missing_mod_ids.length})</span>
-                  </button>
-                )}
                 {selectedPreset.mod_ids.length > 0 && (
                   <button
                     type="button"
@@ -354,9 +485,18 @@ export function CanvasPresetsPage({
                     onClick={() => void onEnableOnlyPresetMods(selectedPreset)}
                     className="h-8 px-3 rounded-full bg-white border border-zinc-200/90 text-zinc-700 hover:bg-zinc-100 hover:text-zinc-900 text-[12px] font-medium transition-colors disabled:opacity-50"
                   >
-                    仅启用本预设模组
+                    仅启用此预设模组
                   </button>
                 )}
+                <button
+                  type="button"
+                  disabled={busyAction !== null}
+                  onClick={() => setDeleteConfirmationOpen(true)}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-full border border-rose-200 bg-rose-50 px-3 text-[12px] font-medium text-rose-700 hover:bg-rose-100 disabled:opacity-50"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  删除预设
+                </button>
               </div>
             </div>
 
@@ -382,6 +522,8 @@ export function CanvasPresetsPage({
                   {selectedPreset.mod_ids.map((ugcId) => {
                     const mod = modByUgc.get(ugcId);
                     const isMissing = selectedPreset.missing_mod_ids.includes(ugcId);
+                    const name = mod?.name ?? `CurseForge Mod #${ugcId}`;
+                    const isUnavailable = selectedPreset.unavailable_mod_ids?.includes(ugcId);
                     return (
                       <div
                         key={ugcId}
@@ -389,7 +531,7 @@ export function CanvasPresetsPage({
                       >
                         <div className="min-w-0">
                           <div className="text-[12px] font-medium text-zinc-900 truncate">
-                            {mod?.name ?? `CurseForge Mod #${ugcId}`}
+                            {name}
                           </div>
                           <div className="font-mono text-[11px] text-zinc-400 mt-0.5 tabular-nums">
                             ugc_id: {ugcId}
@@ -399,14 +541,18 @@ export function CanvasPresetsPage({
                           <span className="shrink-0 px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 text-[11px] font-medium">
                             已安装
                           </span>
-                        ) : mod?.allow_mod_distribution === true ? (
-                          <span className="shrink-0 px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 text-[11px] font-medium">
-                            支持直链
+                        ) : isUnavailable ? (
+                          <span className="shrink-0 rounded-full bg-rose-50 px-2 py-0.5 text-[11px] font-medium text-rose-600">
+                            已失效 / 查无此模组
                           </span>
                         ) : (
-                          <span className="shrink-0 px-2 py-0.5 rounded bg-amber-50 text-amber-700 text-[11px] font-medium">
-                            需网页获取
-                          </span>
+                          <button
+                            type="button"
+                            className="h-7 shrink-0 rounded-full border border-zinc-200 px-2.5 text-[11px] font-medium text-zinc-700 hover:bg-zinc-100"
+                            onClick={() => void openExternalUrl(mod?.cf_url || `https://www.curseforge.com/projects/${ugcId}`)}
+                          >
+                            去网页订阅
+                          </button>
                         )}
                       </div>
                     );
@@ -467,6 +613,19 @@ export function CanvasPresetsPage({
               </div>
             </div>
           </aside>
+          <ConfirmDialog
+            open={deleteConfirmationOpen}
+            title="删除预设"
+            description={`确定删除本地预设「${selectedPreset.title}」？此操作仅删除该预设目录，不会删除已安装的模组文件，删除后不可恢复。`}
+            confirmLabel="删除预设"
+            confirmTone="danger"
+            busy={busyAction !== null}
+            onCancel={() => setDeleteConfirmationOpen(false)}
+            onConfirm={() => {
+              setDeleteConfirmationOpen(false);
+              void onDeletePreset(selectedPreset);
+            }}
+          />
         </>
       )}
     </div>

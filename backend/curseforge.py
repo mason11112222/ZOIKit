@@ -30,6 +30,8 @@ BATCH_SIZE = 50
 SOURCE_API = "curseforge_api"
 SOURCE_LOCAL = "local_known"
 SOURCE_FALLBACK = "fallback"
+SOURCE_NOT_FOUND = "not_found"
+SOURCE_RESTRICTED = "restricted"
 
 
 def fallback_url(ugc_id: int) -> str:
@@ -143,7 +145,7 @@ def parse_cf_mod_payload(raw: dict, fetched_at: str) -> CurseForgeMeta:
         download_url=_as_optional_str(_field(latest, "downloadUrl")),
         allow_mod_distribution=_as_optional_bool(_field(raw, "allowModDistribution")),
         dependencies=_dependency_ids(latest),
-        source=SOURCE_API,
+        source=SOURCE_RESTRICTED if _as_optional_bool(_field(raw, "isAvailable")) is False else SOURCE_API,
         fetched_at=fetched_at,
     )
 
@@ -152,6 +154,7 @@ def _placeholder_meta(
     ugc_id: int,
     known_local: dict[int, tuple[str, str]],
     fetched_at: str,
+    source: str | None = None,
 ) -> CurseForgeMeta:
     hit = known_local.get(ugc_id)
     if hit is None:
@@ -159,7 +162,7 @@ def _placeholder_meta(
             ugc_id=ugc_id,
             name=f"CurseForge Mod #{ugc_id}",
             website_url=fallback_url(ugc_id),
-            source=SOURCE_FALLBACK,
+            source=source or SOURCE_FALLBACK,
             fetched_at=fetched_at,
         )
     name, author = hit
@@ -168,7 +171,7 @@ def _placeholder_meta(
         name=str(name),
         author=str(author),
         website_url=fallback_url(ugc_id),
-        source=SOURCE_LOCAL,
+        source=source or SOURCE_LOCAL,
         fetched_at=fetched_at,
     )
 
@@ -786,7 +789,34 @@ async def _post_mods(
         json={"modIds": chunk},
     )
     response.raise_for_status()
+    if response.status_code != 200:
+        raise ValueError(f"Unexpected CurseForge batch status {response.status_code}")
     return _parse_mods(response.json(), fetched_at)
+
+
+async def _verify_missing_mod(
+    client: httpx.AsyncClient,
+    semaphore: asyncio.Semaphore,
+    api_key: str,
+    ugc_id: int,
+    known: dict[int, tuple[str, str]],
+    fetched_at: str,
+) -> CurseForgeMeta:
+    async with semaphore:
+        response = await client.get(
+            f"{CURSEFORGE_API_BASE}/mods/{ugc_id}",
+            headers={"x-api-key": api_key, "Accept": "application/json"},
+        )
+    if response.status_code in (404, 403):
+        return _placeholder_meta(ugc_id, known, fetched_at, source=SOURCE_NOT_FOUND)
+    response.raise_for_status()
+    data = _as_dict(response.json()).get("data")
+    if response.status_code != 200 or not isinstance(data, dict):
+        raise ValueError(f"Invalid CurseForge response for mod {ugc_id}")
+    meta = parse_cf_mod_payload(data, fetched_at)
+    if meta.ugc_id != ugc_id:
+        raise ValueError(f"CurseForge returned a different mod for {ugc_id}")
+    return meta
 
 
 async def sync_curseforge_metadata(
@@ -807,21 +837,17 @@ async def sync_curseforge_metadata(
         targets = [
             ugc_id
             for ugc_id in requested
-            if not (ugc_id in cached and cached[ugc_id].source == SOURCE_API)
+            if ugc_id not in cached
+            or cached[ugc_id].source not in (SOURCE_API, SOURCE_NOT_FOUND, SOURCE_RESTRICTED)
         ]
-
-    def write_placeholders(missing: list[int]) -> int:
-        if not missing:
-            return 0
-        db.upsert_cf_mods([_placeholder_meta(ugc_id, known, fetched_at) for ugc_id in missing])
-        return len(missing)
 
     key = api_key.strip() if api_key else ""
     if not key:
+        db.upsert_cf_mods([_placeholder_meta(ugc_id, known, fetched_at) for ugc_id in targets])
         return CurseForgeSyncResult(
             requested=len(requested),
             fetched_from_api=0,
-            used_fallback=write_placeholders(targets),
+            used_fallback=len(targets),
             api_key_configured=False,
         )
     if not targets:
@@ -833,33 +859,55 @@ async def sync_curseforge_metadata(
         )
 
     chunks = [targets[index : index + BATCH_SIZE] for index in range(0, len(targets), BATCH_SIZE)]
+    fetched: dict[int, CurseForgeMeta] = {}
+    failed_ids: list[int] = []
+    candidate_missing_ids: list[int] = []
+    errors: list[str] = []
     try:
         async with httpx.AsyncClient(timeout=20.0, transport=transport) as client:
-            responses: list[Any] = list(
-                await asyncio.gather(
-                    *(_post_mods(client, key, chunk, fetched_at) for chunk in chunks),
-                    return_exceptions=True,
-                )
+            responses = await asyncio.gather(
+                *(_post_mods(client, key, chunk, fetched_at) for chunk in chunks),
+                return_exceptions=True,
             )
+            for chunk, response in zip(chunks, responses):
+                if isinstance(response, BaseException):
+                    errors.append(_describe_error(response))
+                    failed_ids.extend(chunk)
+                    continue
+                returned = {meta.ugc_id: meta for meta in response}
+                for ugc_id in chunk:
+                    if ugc_id in returned:
+                        fetched[ugc_id] = returned[ugc_id]
+                    else:
+                        candidate_missing_ids.append(ugc_id)
+
+            semaphore = asyncio.Semaphore(8)
+            verification = await asyncio.gather(
+                *(
+                    _verify_missing_mod(client, semaphore, key, ugc_id, known, fetched_at)
+                    for ugc_id in candidate_missing_ids
+                ),
+                return_exceptions=True,
+            )
+            for ugc_id, result in zip(candidate_missing_ids, verification):
+                if isinstance(result, BaseException):
+                    errors.append(_describe_error(result))
+                    failed_ids.append(ugc_id)
+                else:
+                    fetched[ugc_id] = result
     except (httpx.HTTPError, httpx.InvalidURL) as exc:
-        responses = [exc] * len(chunks)
+        errors.append(_describe_error(exc))
+        failed_ids = [ugc_id for ugc_id in targets if ugc_id not in fetched]
 
-    fetched: dict[int, CurseForgeMeta] = {}
-    errors: list[str] = []
-    for response in responses:
-        if isinstance(response, BaseException):
-            errors.append(_describe_error(response))
-            continue
-        for meta in response:
-            fetched[meta.ugc_id] = meta
-
-    if fetched:
-        db.upsert_cf_mods(list(fetched.values()))
-    unresolved = [ugc_id for ugc_id in targets if ugc_id not in fetched]
+    db.upsert_cf_mods([
+        *fetched.values(),
+        *(_placeholder_meta(ugc_id, known, fetched_at, source=SOURCE_FALLBACK) for ugc_id in failed_ids),
+    ])
+    not_found_count = sum(meta.source == SOURCE_NOT_FOUND for meta in fetched.values())
     return CurseForgeSyncResult(
         requested=len(requested),
-        fetched_from_api=len(fetched),
-        used_fallback=write_placeholders(unresolved),
+        fetched_from_api=len(fetched) - not_found_count,
+        used_fallback=len(failed_ids) + not_found_count,
         api_key_configured=True,
         error="; ".join(dict.fromkeys(errors)) or None,
     )

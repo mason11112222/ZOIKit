@@ -86,8 +86,10 @@ export interface SettingsPublic {
   active_profile_id: string;
   watcher_enabled: boolean;
   game_executable: string;
+  canvas_sniffer_logging: boolean;
   download_concurrency: number;
   prelaunch_check_enabled: boolean;
+  orphan_mod_alerts?: boolean;
   lock_writes_when_running: boolean;
 }
 
@@ -103,8 +105,10 @@ export interface SettingsUpdate {
   active_profile_id?: string;
   watcher_enabled?: boolean;
   game_executable?: string;
+  canvas_sniffer_logging?: boolean;
   download_concurrency?: number;
   prelaunch_check_enabled?: boolean;
+  orphan_mod_alerts?: boolean;
   lock_writes_when_running?: boolean;
 }
 
@@ -150,6 +154,8 @@ export interface PresetRecord {
   is_deferred: boolean;
   title: string;
   author: string;
+  unavailable_mod_count?: number;
+  unavailable_mod_ids?: number[];
   has_thumbnail: boolean;
   thumbnail_url: string | null;
   health: PresetHealth;
@@ -159,6 +165,24 @@ export interface PresetRecord {
   missing_textures: string[];
   printer3d_deps: string[];
   missing_3d: string[];
+}
+
+export interface CanvasPresetMetaRequest {
+  preset_id: string;
+  author_name?: string | null;
+  unavailable_count?: number | null;
+}
+
+export interface CanvasPresetMetaRecord {
+  preset_id: string;
+  author_name: string;
+  unavailable_count: number;
+}
+
+export interface PresetBatchDeleteResult {
+  deleted_keys: string[];
+  failed: Record<string, string>;
+  deleted_count: number;
 }
 
 export interface ModRecord {
@@ -302,6 +326,14 @@ export interface BackupRestoreResult {
 export interface TempCleanupResult {
   removed_count: number;
   removed: string[];
+  failed?: string[];
+}
+
+export interface PresetDeleteResult {
+  preset_key: string;
+  preset_id: string;
+  deleted: boolean;
+  path: string;
 }
 
 export interface RestoreResult {
@@ -429,6 +461,7 @@ export interface ProfileDiffResult {
 }
 
 export interface OrphanCleanupRequest {
+  delete_backup?: boolean;
   item_ids?: string[] | null;
   undeploy?: boolean;
   dry_run?: boolean;

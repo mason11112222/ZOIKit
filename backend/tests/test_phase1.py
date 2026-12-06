@@ -620,6 +620,8 @@ def test_patch_mod_state_toggle_and_load_order(client: TestClient, workspace: di
 def make_cf_transport(seen_requests: list[httpx.Request]) -> httpx.MockTransport:
     def handler(request: httpx.Request) -> httpx.Response:
         seen_requests.append(request)
+        if request.method == "GET" and request.url.path.startswith("/v1/mods/"):
+            return httpx.Response(404, json={"error": "not found"})
         assert request.method == "POST"
         assert request.url.path == "/v1/mods"
         mod_ids = json.loads(request.content)["modIds"]
@@ -731,10 +733,15 @@ def test_curseforge_sync_fallback_and_mock_api(
     assert synced_body["fetched_from_api"] == 2
     assert synced_body["used_fallback"] == 3
     assert synced_body["error"] is None
-    assert len(seen) == 1
-    assert seen[0].headers["x-api-key"] == api_key
-    assert sorted({mod_id for request in seen for mod_id in json.loads(request.content)["modIds"]}) == sorted(
+    post_requests = [request for request in seen if request.method == "POST"]
+    get_requests = [request for request in seen if request.method == "GET"]
+    assert len(post_requests) == 1
+    assert post_requests[0].headers["x-api-key"] == api_key
+    assert sorted({mod_id for request in post_requests for mod_id in json.loads(request.content)["modIds"]}) == sorted(
         [CF_A, CF_B, CF_C, PRESET_OVERLAP, 19002233]
+    )
+    assert sorted(request.url.path for request in get_requests) == sorted(
+        [f"/v1/mods/{CF_C}", f"/v1/mods/{PRESET_OVERLAP}", "/v1/mods/19002233"]
     )
 
     cached_metas = api_client.app.state.ctx.db.get_cf_mods()
@@ -754,8 +761,8 @@ def test_curseforge_sync_fallback_and_mock_api(
     assert outfit_meta["allow_mod_distribution"] is True
     assert outfit_meta["dependencies"] == [CF_B, CF_C]
     assert outfit_meta["latest_file_name"] == "Outfit_Save_Only_7741.zip"
-    assert read_meta(CF_C)["source"] == "local_known"
-    assert read_meta(19002233)["source"] == "fallback"
+    assert read_meta(CF_C)["source"] == "not_found"
+    assert read_meta(19002233)["source"] == "not_found"
 
     enriched = api_client.get("/api/scan").json()
     hair = find_mod(enriched, f"cf:{CF_B}")
@@ -784,13 +791,13 @@ def test_curseforge_sync_fallback_and_mock_api(
     assert cached_body["requested"] == 2
     assert cached_body["fetched_from_api"] == 0
     assert cached_body["used_fallback"] == 0
-    assert len(seen) == 1
+    assert len(seen) == 4
 
     refused = api_client.post("/api/curseforge/sync", json={"mod_ids": [5550001], "force_refresh": True})
     assert refused.status_code == 200
     assert refused.json()["fetched_from_api"] == 0
     assert refused.json()["used_fallback"] == 1
-    assert len(seen) == 2
+    assert len(seen) == 6
 
     cleared = api_client.put("/api/settings", json={"cf_api_key": ""})
     assert cleared.status_code == 200
