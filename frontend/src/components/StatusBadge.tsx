@@ -105,9 +105,13 @@ export function CompatBadge({
 export function PresetHealthBadge({
   health,
   missingModsCount,
+  hasActiveDuplicate,
+  canPromote,
 }: {
   health: PresetHealth;
   missingModsCount?: number;
+  hasActiveDuplicate?: boolean;
+  canPromote?: boolean;
 }) {
   switch (health) {
     case 'complete':
@@ -118,6 +122,15 @@ export function PresetHealthBadge({
         </span>
       );
     case 'deferred':
+      if (hasActiveDuplicate || canPromote) {
+        return (
+          <span className={`inline-flex rounded-full border px-2 py-0.5 text-[11px] font-medium whitespace-nowrap ${hasActiveDuplicate
+            ? 'bg-zinc-100 text-zinc-700 border-zinc-200'
+            : 'bg-emerald-50 text-emerald-700 border-emerald-200/60'}`}>
+            {hasActiveDuplicate ? '重复副本' : '前置已齐 · 待生效'}
+          </span>
+        );
+      }
       return (
         <span
           className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 border border-amber-200/80 text-[11px] font-medium whitespace-nowrap shrink-0"

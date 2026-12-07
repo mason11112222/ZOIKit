@@ -1312,6 +1312,7 @@ def build_presets(
     cf_cache: dict[int, CurseForgeMeta],
 ) -> list[PresetRecord]:
     records: list[PresetRecord] = []
+    active_ids = {(preset.category, preset.preset_id.casefold()) for preset in presets if not preset.is_deferred}
     for preset in presets:
         author_name, cached_unavailable_count = canvas_meta.get(preset.preset_id.lower(), ("", 0))
         missing_mod_ids = [
@@ -1324,12 +1325,15 @@ def build_presets(
         ]
         missing_textures = missing_assets(preset.texture_deps, textures)
         missing_3d = missing_assets(preset.printer3d_deps, printer3d)
+        has_active_duplicate = preset.is_deferred and (preset.category, preset.preset_id.casefold()) in active_ids
         records.append(
             PresetRecord(
                 preset_key=preset.preset_key,
                 preset_id=preset.preset_id,
                 category=preset.category,
                 is_deferred=preset.is_deferred,
+                has_active_duplicate=has_active_duplicate,
+                can_promote=preset.is_deferred and not has_active_duplicate and not missing_mod_ids,
                 title=preset.title,
                 author=author_name or preset.author,
                 unavailable_mod_count=max(cached_unavailable_count, len(unavailable_mod_ids)),
@@ -1508,6 +1512,8 @@ def build_health(
         total_presets=len(presets),
         complete_presets=sum(1 for preset in presets if preset.health == PresetHealth.complete),
         deferred_presets=sum(1 for preset in presets if preset.health == PresetHealth.deferred),
+        deferred_ready_presets=sum(preset.can_promote for preset in presets),
+        duplicate_deferred_presets=sum(preset.has_active_duplicate for preset in presets),
         missing_textures_count=len(missing_textures),
         missing_3d_count=len(missing_3d),
         ghost_library_entries=list(library.ghost_entries),

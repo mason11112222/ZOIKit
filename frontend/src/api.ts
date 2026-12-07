@@ -30,6 +30,9 @@ import type {
   SettingsUpdate,
   PresetBatchDeleteResult,
   PresetDeleteResult,
+  PresetPromoteResult,
+  DeferredDuplicateCleanupResult,
+  UpdateCheckResult,
   TempCleanupResult,
   VaultItemRecord,
   WatcherHintRecord,
@@ -317,6 +320,24 @@ export function restoreModstateBackup(filename: string): Promise<BackupRestoreRe
 
 export function cleanupTempRemnants(): Promise<TempCleanupResult> {
   return request<TempCleanupResult>('/api/maintenance/cleanup-temp', { method: 'POST' });
+}
+
+export const GITHUB_RELEASES_PAGE = 'https://github.com/mason11112222/ZOIKit/releases';
+
+export function checkAppUpdate(force = false): Promise<UpdateCheckResult> {
+  return request<UpdateCheckResult>(`/api/app/update-check?force=${force}`);
+}
+
+export function promotePresets(presetKeys: string[]): Promise<PresetPromoteResult> {
+  return request<PresetPromoteResult>('/api/presets/promote', {
+    method: 'POST',
+    body: JSON.stringify({ preset_keys: presetKeys }),
+  });
+}
+
+export function cleanupDeferredDuplicates(presetKey?: string): Promise<DeferredDuplicateCleanupResult> {
+  const query = presetKey ? `?preset_key=${encodeURIComponent(presetKey)}` : '';
+  return request<DeferredDuplicateCleanupResult>(`/api/presets/cleanup-deferred-duplicates${query}`, { method: 'POST' });
 }
 
 export function deleteLocalPreset(presetKey: string): Promise<PresetDeleteResult> {

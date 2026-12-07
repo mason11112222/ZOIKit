@@ -5,7 +5,7 @@ import { ConfirmDialog } from './components/ConfirmDialog';
 import { Sidebar } from './components/Sidebar';
 import { ToastIcon } from './components/StatusBadge';
 import { TopBar } from './components/TopBar';
-import { getDesktopApi } from './desktop';
+import { getDesktopApi, openExternalUrl } from './desktop';
 import { BackupRepairPage } from './pages/BackupRepairPage';
 import { CanvasCommunityPage } from './pages/CanvasCommunityPage';
 import { CanvasPresetsPage } from './pages/CanvasPresetsPage';
@@ -31,6 +31,7 @@ import type {
   ScanSnapshot,
   SettingsPublic,
   SettingsUpdate,
+  UpdateCheckResult,
   VaultItemRecord,
   WatcherStatus,
 } from './types';
@@ -76,10 +77,13 @@ export function App() {
   const prevWatcherIngestedRef = useRef(0);
 
   const [launchModalOpen, setLaunchModalOpen] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
+  const [updateModalOpen, setUpdateModalOpen] = useState(false);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [pendingGuard, setPendingGuard] = useState<PendingGuard | null>(null);
 
   // 全局浮层遮挡状态：任意全局确认弹窗开启时，原生 WebContentsView 必须让位给前端 UI
-  const hasGlobalOverlay = launchModalOpen || pendingGuard !== null;
+  const hasGlobalOverlay = launchModalOpen || pendingGuard !== null || updateModalOpen;
 
   const notify = useCallback((message: string, tone: ToastState['tone'] = 'info') => {
     setToast({ message, tone });
@@ -122,7 +126,11 @@ export function App() {
     setInitialLoading(true);
     refreshAll(false)
       .then(() => {
-        if (active) setLoadError(null);
+        if (!active) return;
+        setLoadError(null);
+        void api.checkAppUpdate().then((result) => {
+          if (active && !result.error) setUpdateInfo(result);
+        }).catch(() => {});
       })
       .catch((err) => {
         if (active) {
@@ -136,6 +144,21 @@ export function App() {
       active = false;
     };
   }, [refreshAll]);
+
+  const handleCheckUpdate = async () => {
+    setCheckingUpdate(true);
+    try {
+      const result = await api.checkAppUpdate(true);
+      setUpdateInfo(result);
+      if (result.error) notify(result.error, 'error');
+      else if (result.has_update) notify(`发现新版本 v${result.latest_version}`, 'success');
+      else notify('当前已是最新版本', 'success');
+    } catch {
+      notify('暂时无法检查更新，请稍后重试。', 'error');
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
 
   useEffect(() => getDesktopApi()?.downloads?.onEvent((ev) => {
     if (ev.type === 'started') {
@@ -514,6 +537,40 @@ export function App() {
     );
   };
 
+  const reportPresetMaintenance = async (summary: string, failed: Record<string, string>) => {
+    const reasons = Object.values(failed);
+    const feedback = reasons.length ? `${summary}，失败 ${reasons.length} 项（${reasons[0]}）` : summary;
+    try {
+      await refreshAll(true);
+      notify(feedback, reasons.length ? 'error' : 'success');
+    } catch {
+      notify(`${feedback}。列表刷新失败，请重新扫描。`, 'error');
+    }
+  };
+
+  const handlePromotePresets = (keys: string[]) => runGuardedWrite(
+    'promote-presets',
+    '移入正式目录生效',
+    `将尝试移入 ${keys.length} 个暂缓预设`,
+    async () => {
+      const result = await api.promotePresets(keys);
+      await reportPresetMaintenance(`已移入 ${result.promoted_count} 个预设`, result.failed);
+    },
+  );
+
+  const handleCleanupDuplicates = (key?: string) => runGuardedWrite(
+    'cleanup-deferred-duplicates',
+    '清理重复副本',
+    '将对比重复预设的贴图与资产数量，保留更丰富的版本并清理冗余副本',
+    async () => {
+      const result = await api.cleanupDeferredDuplicates(key);
+      const replacedNote = (result.replaced_count ?? 0) > 0
+        ? `（其中 ${result.replaced_count} 个已自动保留资产更丰富的版本）`
+        : '';
+      await reportPresetMaintenance(`已清理 ${result.deleted_count} 个重复副本${replacedNote}`, result.failed);
+    },
+  );
+
   const handleCleanupTemp = async () => {
     await runGuardedWrite(
       'cleanup-temp',
@@ -779,6 +836,8 @@ export function App() {
           onRescan={() => void handleRescan()}
           onLaunchGame={handleLaunchClick}
           onOpenMissing={() => setActiveTab('missing')}
+          updateVersion={updateInfo?.has_update ? updateInfo.latest_version : null}
+          onOpenUpdate={() => setUpdateModalOpen(true)}
         />
 
         <main
@@ -876,6 +935,8 @@ export function App() {
                   initialSelectedPresetKey={initialSelectedPresetKey}
                   onConsumeInitialPresetKey={() => setInitialSelectedPresetKey(null)}
                   onDeletePreset={handleDeletePreset}
+                  onPromotePresets={handlePromotePresets}
+                  onCleanupDuplicates={handleCleanupDuplicates}
                   snapshot={snapshot}
                   busyAction={busyAction}
                   onEnableOnlyPresetMods={handleEnableOnlyPresetMods}
@@ -947,6 +1008,9 @@ export function App() {
               {activeTab === 'settings' && (
                 <SettingsPage
                   settings={settings}
+                  updateInfo={updateInfo}
+                  checkingUpdate={checkingUpdate}
+                  onCheckUpdate={() => void handleCheckUpdate()}
                   paths={snapshot.paths}
                   saves={snapshot.saves}
                   busyAction={busyAction}
@@ -960,6 +1024,28 @@ export function App() {
           )}
         </main>
       </div>
+
+      {updateInfo && (
+        <ConfirmDialog
+          open={updateModalOpen}
+          title={updateInfo.release_name || '发现新版本'}
+          confirmLabel="前往 GitHub 下载"
+          cancelLabel="稍后提醒"
+          onCancel={() => setUpdateModalOpen(false)}
+          onConfirm={() => {
+            void openExternalUrl(updateInfo.release_url)
+              .then(() => setUpdateModalOpen(false))
+              .catch(() => notify('无法打开 GitHub 下载页面', 'error'));
+          }}
+        >
+          <p className="font-medium tabular-nums text-zinc-900">
+            v{updateInfo.current_version} → v{updateInfo.latest_version}
+          </p>
+          <p className="max-h-64 overflow-y-auto whitespace-pre-wrap break-words">
+            {updateInfo.release_notes.trim() || '此版本未提供更新说明。'}
+          </p>
+        </ConfirmDialog>
+      )}
 
       {/* 启动前预检确认框 */}
       <ConfirmDialog

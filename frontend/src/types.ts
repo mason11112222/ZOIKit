@@ -147,11 +147,38 @@ export interface SaveRecord {
   mods: SaveModEntry[];
 }
 
+export interface UpdateCheckResult {
+  current_version: string;
+  latest_version: string | null;
+  has_update: boolean;
+  release_name: string;
+  release_url: string;
+  published_at: string | null;
+  release_notes: string;
+  checked_at: string;
+  error: string | null;
+}
+
+export interface PresetPromoteResult {
+  promoted_keys: string[];
+  failed: Record<string, string>;
+  promoted_count: number;
+}
+
+export interface DeferredDuplicateCleanupResult {
+  deleted_keys: string[];
+  failed: Record<string, string>;
+  deleted_count: number;
+  replaced_count?: number;
+}
+
 export interface PresetRecord {
   preset_key: string;
   preset_id: string;
   category: 'appearance' | 'site' | string;
   is_deferred: boolean;
+  has_active_duplicate?: boolean;
+  can_promote?: boolean;
   title: string;
   author: string;
   unavailable_mod_count?: number;
@@ -259,6 +286,8 @@ export interface HealthSummary {
   total_presets: number;
   complete_presets: number;
   deferred_presets: number;
+  deferred_ready_presets?: number;
+  duplicate_deferred_presets?: number;
   missing_textures_count: number;
   missing_3d_count: number;
   ghost_library_entries: GhostLibraryEntry[];

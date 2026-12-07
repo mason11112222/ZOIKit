@@ -6,6 +6,7 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
+from uuid import uuid4
 
 import anyio
 import httpx
@@ -54,6 +55,7 @@ from backend.models import (
     CurseForgeSyncRequest,
     CurseForgeSyncResult,
     CurseForgeTestResult,
+    DeferredDuplicateCleanupResult,
     DownloadBatchStatus,
     DownloadStartRequest,
     DownloadStatusResponse,
@@ -73,6 +75,8 @@ from backend.models import (
     PresetBatchDeleteResult,
     PresetDeleteRequest,
     PresetDeleteResult,
+    PresetPromoteRequest,
+    PresetPromoteResult,
     ProfileApplyResult,
     ProfileCreateRequest,
     ProfileDiffResult,
@@ -83,6 +87,7 @@ from backend.models import (
     SettingsPublic,
     SettingsUpdate,
     TempCleanupResult,
+    UpdateCheckResult,
     VaultItemRecord,
     WatcherHintRecord,
     WatcherHintRequest,
@@ -91,20 +96,27 @@ from backend.models import (
 )
 from backend.profiles import ProfileManager, cleanup_orphan_vault_items
 from backend.scanner import (
+    APPEARANCES_PREFIX,
     CANVAS_DIR,
+    DEFERRED_PREFIX,
     ON_DISK_PRESENCES,
+    PRESET_META_FILENAME,
     PRESET_SOURCES,
     collect_known_local_meta,
     locate_preset,
+    parse_preset_dependencies,
+    parse_preset_mods,
+    read_json_object,
     resolve_preset_dir,
     resolve_preset_thumbnail,
     safe_resolve,
     scan_workspace,
 )
-from backend.vault import VaultManager, _clear_readonly, _is_safe_path_component, _remove_path
+from backend.updater import ReleaseUpdateChecker
+from backend.vault import VaultManager, _clear_readonly, _is_link, _is_safe_path_component, _remove_path
 from backend.watcher import DownloadsWatcher
 
-APP_VERSION = "0.5.0"
+APP_VERSION = "0.5.1"
 CORS_ALLOW_ORIGINS = (
     "http://127.0.0.1:5173",
     "http://localhost:5173",
@@ -153,6 +165,70 @@ def _delete_local_preset(inzoi_docs: Path, req: PresetDeleteRequest) -> PresetDe
     return PresetDeleteResult(
         preset_key=req.preset_key, preset_id=directory.name, deleted=True, path=str(directory)
     )
+
+
+def _preset_mutation_roots(docs: Path) -> tuple[Path, Path]:
+    canvas = docs.resolve() / CANVAS_DIR
+    active = canvas / APPEARANCES_PREFIX
+    deferred = canvas / DEFERRED_PREFIX
+    for path in (canvas, active, deferred.parent, deferred):
+        if _is_link(path) or safe_resolve(path) != path:
+            raise ValueError("预设目录路径不安全")
+    return active, deferred
+
+
+def _deferred_preset_name(key: str) -> str:
+    located = locate_preset(key)
+    if located is None or not located[0].is_deferred or not _is_safe_path_component(located[2]):
+        raise ValueError("无效的暂缓预设标识")
+    return located[2]
+
+
+def _has_safe_preset_meta(directory: Path) -> bool:
+    meta = directory / PRESET_META_FILENAME
+    return (
+        not _is_link(directory)
+        and safe_resolve(directory) == directory
+        and directory.is_dir()
+        and not _is_link(meta)
+        and safe_resolve(meta) == meta
+        and meta.is_file()
+    )
+
+
+def _preset_richness_score(directory: Path) -> tuple[int, int, int, int]:
+    meta_path = directory / PRESET_META_FILENAME
+    meta = read_json_object(meta_path)
+    mod_ids, _ = parse_preset_mods(meta)
+    texture_deps, printer3d_deps = parse_preset_dependencies(meta)
+    file_count = 0
+    total_bytes = 0
+    for entry in directory.rglob("*"):
+        try:
+            if entry == meta_path or _is_link(entry) or not entry.is_file():
+                continue
+            file_count += 1
+            total_bytes += entry.stat().st_size
+        except OSError:
+            continue
+    return (len(texture_deps) + len(printer3d_deps), len(mod_ids), file_count, total_bytes)
+
+
+def _replace_active_with_deferred(active_dir: Path, deferred_dir: Path) -> None:
+    backup = active_dir.parent / f".{active_dir.name}.zoikit-replacing-{uuid4().hex[:8]}"
+    _clear_readonly(active_dir)
+    _clear_readonly(deferred_dir)
+    active_dir.rename(backup)
+    try:
+        deferred_dir.rename(active_dir)
+    except OSError:
+        try:
+            backup.rename(active_dir)
+        except OSError:
+            pass
+        raise
+    _clear_readonly(backup)
+    _remove_path(backup)
 
 
 def _upload_too_large(filename: str) -> HTTPException:
@@ -216,6 +292,7 @@ class _AppState:
         self._game_running_checker = game_running_checker or is_game_running
         self._game_launcher = game_launcher or launch_game
         self.cache = _SnapshotCache()
+        self.preset_mutation_lock = threading.Lock()
         self._vault_managers: dict[str, VaultManager] = {}
         self._vault_lock = threading.RLock()
         self.db = Database(self.paths.db_path)
@@ -279,13 +356,15 @@ class _AppState:
         )
 
     def current_snapshot(self) -> ScanSnapshot:
-        snapshot = self.cache.get()
-        if snapshot is None:
-            snapshot = self.cache.set(self._scan())
-        return snapshot
+        with self.preset_mutation_lock:
+            snapshot = self.cache.get()
+            if snapshot is None:
+                snapshot = self.cache.set(self._scan())
+            return snapshot
 
     def refresh_snapshot(self) -> ScanSnapshot:
-        return self.cache.set(self._scan())
+        with self.preset_mutation_lock:
+            return self.cache.set(self._scan())
 
     def invalidate(self) -> None:
         self.cache.invalidate()
@@ -308,7 +387,9 @@ def _resolve_static_file(dist: Path, relative: str) -> Path | None:
     return candidate
 
 
-def _register_shell_routes(application: FastAPI, state: _AppState) -> None:
+def _register_shell_routes(
+    application: FastAPI, state: _AppState, update_checker: ReleaseUpdateChecker
+) -> None:
     @application.get("/api/health")
     def health() -> dict[str, object]:
         return {
@@ -316,6 +397,10 @@ def _register_shell_routes(application: FastAPI, state: _AppState) -> None:
             "version": APP_VERSION,
             "game_running": state.is_game_running(),
         }
+
+    @application.get("/api/app/update-check", response_model=UpdateCheckResult)
+    async def check_app_update(force: bool = False) -> UpdateCheckResult:
+        return await update_checker.check(force)
 
     @application.get("/api/scan", response_model=ScanSnapshot)
     async def get_scan() -> ScanSnapshot:
@@ -478,33 +563,131 @@ def _register_shell_routes(application: FastAPI, state: _AppState) -> None:
         return FileResponse(thumbnail)
 
     @application.post("/api/presets/delete", response_model=PresetDeleteResult)
-    async def delete_preset(req: PresetDeleteRequest) -> PresetDeleteResult:
+    def delete_preset(req: PresetDeleteRequest) -> PresetDeleteResult:
         settings = load_settings(state.paths)
-        try:
-            return await anyio.to_thread.run_sync(_delete_local_preset, Path(settings.inzoi_docs), req)
-        except OSError as exc:
-            raise HTTPException(status_code=500, detail=f"删除本地预设失败：{exc}") from exc
-        finally:
-            state.invalidate()
+        with state.preset_mutation_lock:
+            try:
+                return _delete_local_preset(Path(settings.inzoi_docs), req)
+            except OSError as exc:
+                raise HTTPException(status_code=500, detail=f"删除本地预设失败：{exc}") from exc
+            finally:
+                state.invalidate()
 
     @application.post("/api/presets/delete-batch", response_model=PresetBatchDeleteResult)
     def delete_presets_batch(req: PresetBatchDeleteRequest) -> PresetBatchDeleteResult:
         docs = Path(load_settings(state.paths).inzoi_docs)
         deleted_keys: list[str] = []
         failed: dict[str, str] = {}
-        try:
-            for key in dict.fromkeys(req.preset_keys):
-                try:
-                    _delete_local_preset(docs, PresetDeleteRequest(preset_key=key))
-                except HTTPException as exc:
-                    failed[key] = str(exc.detail)
-                except OSError as exc:
-                    failed[key] = f"删除本地预设失败：{exc}"
-                else:
-                    deleted_keys.append(key)
-        finally:
-            state.invalidate()
+        with state.preset_mutation_lock:
+            try:
+                for key in dict.fromkeys(req.preset_keys):
+                    try:
+                        _delete_local_preset(docs, PresetDeleteRequest(preset_key=key))
+                    except HTTPException as exc:
+                        failed[key] = str(exc.detail)
+                    except OSError as exc:
+                        failed[key] = f"删除本地预设失败：{exc}"
+                    else:
+                        deleted_keys.append(key)
+            finally:
+                state.invalidate()
         return PresetBatchDeleteResult(deleted_keys=deleted_keys, failed=failed, deleted_count=len(deleted_keys))
+
+    @application.post("/api/presets/promote", response_model=PresetPromoteResult)
+    def promote_presets(req: PresetPromoteRequest) -> PresetPromoteResult:
+        settings = load_settings(state.paths)
+        promoted_keys: list[str] = []
+        failed: dict[str, str] = {}
+        with state.preset_mutation_lock:
+            try:
+                active, deferred = _preset_mutation_roots(Path(settings.inzoi_docs))
+                occupied = {entry.name.casefold() for entry in active.iterdir()} if active.is_dir() else set()
+                ready = {
+                    deferred / preset.preset_id
+                    for preset in scan_workspace(state.paths, settings, state.db).presets
+                    if preset.can_promote
+                } if req.preset_keys and deferred.is_dir() else set()
+                for key in dict.fromkeys(req.preset_keys):
+                    try:
+                        name = _deferred_preset_name(key)
+                        source = deferred / name
+                        if not _has_safe_preset_meta(source):
+                            raise ValueError("暂缓预设不存在或路径不安全")
+                        target = active / name
+                        if name.casefold() in occupied or target.exists() or _is_link(target):
+                            raise ValueError("正式目录已存在同名预设")
+                        if source not in ready:
+                            raise ValueError("暂缓预设仍有缺失前置")
+                        active.mkdir(exist_ok=True)
+                        _clear_readonly(source)
+                        # Keep promotion atomic even when an OS move would fall back to copying.
+                        source.rename(target)
+                    except ValueError as exc:
+                        failed[key] = str(exc)
+                    except OSError:
+                        failed[key] = "无法移入正式目录，请检查目录权限或占用情况"
+                    else:
+                        occupied.add(name.casefold())
+                        promoted_keys.append(key)
+            except (ValueError, OSError, RuntimeError):
+                failed.update(dict.fromkeys(req.preset_keys, "预设目录不可用或路径不安全"))
+            finally:
+                state.invalidate()
+        return PresetPromoteResult(promoted_keys=promoted_keys, failed=failed, promoted_count=len(promoted_keys))
+
+    @application.post("/api/presets/cleanup-deferred-duplicates", response_model=DeferredDuplicateCleanupResult)
+    def cleanup_deferred_duplicates(preset_key: str | None = None) -> DeferredDuplicateCleanupResult:
+        docs = Path(load_settings(state.paths).inzoi_docs)
+        deleted_keys: list[str] = []
+        failed: dict[str, str] = {}
+        replaced_count = 0
+        with state.preset_mutation_lock:
+            try:
+                active, deferred = _preset_mutation_roots(docs)
+                active_entries: dict[str, list[Path]] = {}
+                if active.is_dir():
+                    for path in active.iterdir():
+                        if _is_safe_path_component(path.name):
+                            active_entries.setdefault(path.name.casefold(), []).append(path)
+                keys = [preset_key] if preset_key is not None else [
+                    f"{DEFERRED_PREFIX}/{path.name}"
+                    for path in (deferred.iterdir() if deferred.is_dir() else ())
+                    if path.name.casefold() in active_entries
+                ]
+                for key in keys:
+                    try:
+                        name = _deferred_preset_name(key)
+                        source = deferred / name
+                        if not _has_safe_preset_meta(source):
+                            raise ValueError("暂缓预设不存在或路径不安全")
+                        safe_actives = [
+                            path for path in active_entries.get(name.casefold(), ()) if _has_safe_preset_meta(path)
+                        ]
+                        if not safe_actives:
+                            raise ValueError("正式目录没有可验证的同名预设")
+                        best_active = max(safe_actives, key=_preset_richness_score)
+                        if _preset_richness_score(source) > _preset_richness_score(best_active):
+                            _replace_active_with_deferred(best_active, source)
+                            replaced_count += 1
+                        else:
+                            _clear_readonly(source)
+                            _remove_path(source)
+                    except ValueError as exc:
+                        failed[key] = str(exc)
+                    except OSError:
+                        failed[key] = "无法清理暂缓副本，请检查目录权限或占用情况"
+                    else:
+                        deleted_keys.append(key)
+            except (ValueError, OSError, RuntimeError):
+                failed[preset_key or ""] = "预设目录不可用或路径不安全"
+            finally:
+                state.invalidate()
+        return DeferredDuplicateCleanupResult(
+            deleted_keys=deleted_keys,
+            failed=failed,
+            deleted_count=len(deleted_keys),
+            replaced_count=replaced_count,
+        )
 
     @application.get("/api/vault", response_model=list[VaultItemRecord])
     async def list_vault() -> list[VaultItemRecord]:
@@ -925,7 +1108,7 @@ def _register_shell_routes(application: FastAPI, state: _AppState) -> None:
         index = _resolve_static_file(dist, "index.html")
         if index is None:
             raise HTTPException(status_code=404, detail="前端入口 index.html 不存在")
-        return FileResponse(index)
+        return FileResponse(index, headers={"Cache-Control": "no-store, no-cache, must-revalidate"})
 
 
 def create_app(
@@ -934,6 +1117,7 @@ def create_app(
     download_transport: httpx.BaseTransport | None = None,
     game_running_checker: Callable[[], bool] | None = None,
     game_launcher: Callable[[str], LaunchGameResult] | None = None,
+    update_transport: httpx.AsyncBaseTransport | None = None,
 ) -> FastAPI:
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
@@ -974,7 +1158,7 @@ def create_app(
             except (OSError, RuntimeError):
                 pass
 
-    _register_shell_routes(application, state)
+    _register_shell_routes(application, state, ReleaseUpdateChecker(APP_VERSION, update_transport))
     return application
 
 

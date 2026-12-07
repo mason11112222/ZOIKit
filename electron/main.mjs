@@ -449,6 +449,7 @@ async function bootstrap() {
   }
 
   try {
+    await win.webContents.session.clearCache().catch(() => {});
     await win.loadURL(targetUrl);
   } catch (error) {
     console.error('[main] 加载主界面失败:', targetUrl, error);

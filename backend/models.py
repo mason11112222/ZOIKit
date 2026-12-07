@@ -205,11 +205,42 @@ class PresetDeleteResult(BaseModel):
     path: str
 
 
+class PresetPromoteRequest(BaseModel):
+    preset_keys: list[str]
+
+
+class PresetPromoteResult(BaseModel):
+    promoted_keys: list[str]
+    failed: dict[str, str]
+    promoted_count: int
+
+
+class DeferredDuplicateCleanupResult(BaseModel):
+    deleted_keys: list[str]
+    failed: dict[str, str]
+    deleted_count: int
+    replaced_count: int = 0
+
+
+class UpdateCheckResult(BaseModel):
+    current_version: str
+    latest_version: str | None = None
+    has_update: bool = False
+    release_name: str = ""
+    release_url: str
+    published_at: str | None = None
+    release_notes: str = ""
+    checked_at: str
+    error: str | None = None
+
+
 class PresetRecord(BaseModel):
     preset_key: str
     preset_id: str
     category: str
     is_deferred: bool = False
+    has_active_duplicate: bool = False
+    can_promote: bool = False
     title: str
     author: str = ""
     unavailable_mod_count: int = 0
@@ -343,6 +374,8 @@ class HealthSummary(BaseModel):
     total_presets: int = 0
     complete_presets: int = 0
     deferred_presets: int = 0
+    deferred_ready_presets: int = 0
+    duplicate_deferred_presets: int = 0
     missing_textures_count: int = 0
     missing_3d_count: int = 0
     ghost_library_entries: list[GhostLibraryEntry] = Field(default_factory=list)

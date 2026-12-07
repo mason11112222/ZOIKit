@@ -2,12 +2,15 @@ import { ExternalLink, Eye, EyeOff, HelpCircle } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import * as api from '../api';
 import { ToggleSwitch } from '../components/ConfirmDialog';
+import { openExternalUrl } from '../desktop';
+import { version } from '../../package.json';
 import type {
   DeployMode,
   PathsStatus,
   SaveRecord,
   SettingsPublic,
   SettingsUpdate,
+  UpdateCheckResult,
 } from '../types';
 
 interface SettingsPageProps {
@@ -15,6 +18,9 @@ interface SettingsPageProps {
   paths: PathsStatus | null;
   saves: SaveRecord[];
   busyAction: string | null;
+  updateInfo: UpdateCheckResult | null;
+  checkingUpdate: boolean;
+  onCheckUpdate: () => void;
   onSaveSettings: (patch: SettingsUpdate) => Promise<void>;
   onNotify: (message: string, tone?: 'info' | 'success' | 'error') => void;
 }
@@ -36,11 +42,12 @@ interface FormState {
   lock_writes_when_running: boolean;
 }
 
-const ANCHORS = [
+const SECTIONS = [
   { id: 'section-paths', label: '目录与路径' },
   { id: 'section-api', label: 'CurseForge API' },
   { id: 'section-download', label: '下载与监听' },
   { id: 'section-safety', label: '启动与安全' },
+  { id: 'section-about', label: '关于与更新' },
 ] as const;
 
 function formFromSettings(s: SettingsPublic): FormState {
@@ -67,6 +74,9 @@ export function SettingsPage({
   paths,
   saves,
   busyAction,
+  updateInfo,
+  checkingUpdate,
+  onCheckUpdate,
   onSaveSettings,
   onNotify,
 }: SettingsPageProps) {
@@ -105,10 +115,10 @@ export function SettingsPage({
 
     const updateActive = () => {
       if (Date.now() < clickLockUntilRef.current) return;
-      const sections = ANCHORS.map((a) => ({
+      const sections = SECTIONS.map((a) => ({
         id: a.id,
         el: document.getElementById(a.id),
-      })).filter((item): item is { id: (typeof ANCHORS)[number]['id']; el: HTMLElement } => item.el !== null);
+      })).filter((item): item is { id: (typeof SECTIONS)[number]['id']; el: HTMLElement } => item.el !== null);
       if (sections.length === 0) return;
 
       const isWindow = scrollParent === window;
@@ -225,7 +235,7 @@ export function SettingsPage({
       <div className="max-w-[1160px] mx-auto flex items-start gap-8">
         {/* 左侧页内锚点导航 (~180px) */}
         <aside className="hidden md:flex w-[180px] shrink-0 sticky top-6 flex-col gap-1">
-          {ANCHORS.map((anchor) => {
+          {SECTIONS.map((anchor) => {
             const active = activeAnchor === anchor.id;
             return (
               <a
@@ -697,6 +707,31 @@ export function SettingsPage({
                 placeholder="留空则默认通过 Steam (steam://run/2456740) 启动"
                 className="w-full h-[34px] px-3 rounded-xl bg-white border border-zinc-200/90 text-[13px] text-zinc-900 font-mono placeholder:text-zinc-400 focus:outline-none focus:border-zinc-900 transition-colors"
               />
+            </div>
+          </section>
+
+          <section id="section-about" className="flex flex-col gap-4 rounded-xl border border-zinc-200/90 bg-white p-5">
+            <h2 className="border-b border-zinc-100 pb-3 text-[14px] font-semibold text-zinc-900">关于与更新</h2>
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div className="space-y-1 tabular-nums">
+                <p className="text-[13px] font-medium text-zinc-900">ZOIKit v{updateInfo?.current_version ?? version}</p>
+                <p className="text-[12px] text-zinc-500" aria-live="polite">
+                  {updateInfo?.error ?? (updateInfo?.has_update
+                    ? `最新版本 v${updateInfo.latest_version}`
+                    : updateInfo?.latest_version ? '当前已是最新版本' : '尚未获取最新版本信息')}
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button type="button" disabled={checkingUpdate} onClick={onCheckUpdate}
+                  className="h-8 rounded-full border border-zinc-200/90 px-3.5 text-[12px] font-medium text-zinc-700 hover:bg-zinc-100 disabled:opacity-50">
+                  {checkingUpdate ? '正在检查…' : '检查更新'}
+                </button>
+                <button type="button" onClick={() => void openExternalUrl(api.GITHUB_RELEASES_PAGE)
+                  .catch(() => onNotify('无法打开 GitHub Releases', 'error'))}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-full border border-zinc-200/90 px-3.5 text-[12px] font-medium text-zinc-700 hover:bg-zinc-100">
+                  <ExternalLink size={14} /> 前往 GitHub Releases
+                </button>
+              </div>
             </div>
           </section>
 

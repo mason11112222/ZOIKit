@@ -16,6 +16,8 @@ interface CanvasPresetsPageProps {
   onConsumeInitialPresetKey?: () => void;
   onDeletePresetsBatch: (keys: string[], onDeleted: () => void) => Promise<void>;
   onDeletePreset: (preset: PresetRecord) => Promise<void>;
+  onPromotePresets: (keys: string[]) => Promise<void>;
+  onCleanupDuplicates: (presetKey?: string) => Promise<void>;
   onEnableOnlyPresetMods: (preset: PresetRecord) => Promise<void>;
 }
 
@@ -27,6 +29,8 @@ export function CanvasPresetsPage({
   onConsumeInitialPresetKey,
   onDeletePreset,
   onDeletePresetsBatch,
+  onPromotePresets,
+  onCleanupDuplicates,
   onEnableOnlyPresetMods,
 }: CanvasPresetsPageProps) {
   const hasCanvasView = Boolean(getDesktopApi()?.canvas);
@@ -35,6 +39,13 @@ export function CanvasPresetsPage({
   const [healthFilter, setHealthFilter] = useState<'all' | 'unavailable' | PresetHealth>('all');
   const [selectedKey, setSelectedKey] = useState(initialSelectedPresetKey ?? null);
   const [deleteConfirmationOpen, setDeleteConfirmationOpen] = useState(false);
+  const [maintenance, setMaintenance] = useState<
+    { kind: 'promote'; keys: string[] } | { kind: 'cleanup'; count: number; presetKey?: string } | null
+  >(null);
+  const promoteKeys = snapshot.presets.filter((preset) => preset.can_promote).map((preset) => preset.preset_key);
+  const deferredReady = snapshot.health.deferred_ready_presets ?? promoteKeys.length;
+  const duplicateDeferred = snapshot.health.duplicate_deferred_presets ??
+    snapshot.presets.filter((preset) => preset.has_active_duplicate).length;
 
   const [cardSize, setCardSize] = useState<'small' | 'large'>(() => {
     try {
@@ -232,7 +243,7 @@ export function CanvasPresetsPage({
             <div className="text-[12px] text-zinc-500 tabular-nums shrink-0">
               <span className="text-zinc-900 font-medium">{counts.complete}</span> 完整
               <span className="mx-1.5 text-zinc-300">·</span>
-              <span className="text-amber-700 font-medium">{counts.deferred}</span> 缺前置待补
+              <span className="text-zinc-700 font-medium">{counts.deferred}</span> 暂缓
             </div>
           </div>
 
@@ -243,7 +254,7 @@ export function CanvasPresetsPage({
                 { id: 'complete', label: `已完整 ${counts.complete}`, dot: 'bg-emerald-500' },
                 { id: 'missing_mods', label: `缺模组 ${counts.missingMods}`, dot: 'bg-rose-500' },
                 { id: 'unavailable', label: `含失效前置 ${counts.unavailable}`, dot: 'bg-rose-500' },
-                { id: 'deferred', label: `缺前置待补 ${counts.deferred}`, dot: 'bg-amber-500' },
+                { id: 'deferred', label: `暂缓 ${counts.deferred}`, dot: 'bg-amber-500' },
                 {
                   id: 'missing_assets',
                   label: `缺贴图/3D 打印 ${counts.missingAssets}`,
@@ -296,9 +307,11 @@ export function CanvasPresetsPage({
                     <span className="w-2 h-2 rounded-full bg-amber-500 mt-1.5 shrink-0" />
                     <div>
                       <span className="font-medium text-zinc-900">缺前置待补：</span>
-                      被游戏自动移入隔离暂存区（游戏内暂不显示），把缺失前置模组补齐并重启游戏后自动解锁。
+                      前置模组仍有缺失，游戏暂未加载。
                     </div>
                   </div>
+                  <p><span className="font-medium text-emerald-700">前置已齐 · 待生效</span> · 可移入正式目录供游戏加载。</p>
+                  <p><span className="font-medium text-zinc-900">重复副本</span> · 正式目录已有同名预设，可清理暂缓副本。</p>
                   <div className="flex items-start gap-2">
                     <span className="w-2 h-2 rounded-full bg-amber-500 mt-1.5 shrink-0" />
                     <div>
@@ -311,6 +324,23 @@ export function CanvasPresetsPage({
             </div>
           </div>
         </div>
+
+        {(duplicateDeferred > 0 || deferredReady > 0) && (
+          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-zinc-200/90 bg-zinc-50 px-3 py-2">
+            {duplicateDeferred > 0 && (
+              <button type="button" className={`${TOOLBAR_BUTTON} bg-white tabular-nums`} disabled={busyAction !== null}
+                onClick={() => setMaintenance({ kind: 'cleanup', count: duplicateDeferred })}>
+                一键清理重复副本（{duplicateDeferred}）
+              </button>
+            )}
+            {deferredReady > 0 && (
+              <button type="button" className={`${TOOLBAR_BUTTON} bg-white tabular-nums`} disabled={busyAction !== null}
+                onClick={() => setMaintenance({ kind: 'promote', keys: promoteKeys })}>
+                一键移入生效（{deferredReady}）
+              </button>
+            )}
+          </div>
+        )}
 
         {batchMode && (
           <div className="flex flex-wrap gap-2">
@@ -375,6 +405,8 @@ export function CanvasPresetsPage({
                       <PresetHealthBadge
                         health={preset.health}
                         missingModsCount={preset.missing_mod_ids.length}
+                        hasActiveDuplicate={preset.has_active_duplicate}
+                        canPromote={preset.can_promote}
                       />
                     </div>
                     {/* 悬浮时淡入的底部渐变与白色预设标题，静态时图片保持干净 */}
@@ -433,6 +465,8 @@ export function CanvasPresetsPage({
                   <PresetHealthBadge
                     health={selectedPreset.health}
                     missingModsCount={selectedPreset.missing_mod_ids.length}
+                    hasActiveDuplicate={selectedPreset.has_active_duplicate}
+                    canPromote={selectedPreset.can_promote}
                   />
                   <span className="px-2 py-0.5 rounded-full bg-zinc-100 text-zinc-600 text-[11px] font-medium">
                     {selectedPreset.category === 'site' ? '地产建筑' : '人物穿搭'}
@@ -463,7 +497,22 @@ export function CanvasPresetsPage({
                   </div>
                 )}
               </div>
+              {selectedPreset.has_active_duplicate && (
+                <p className="text-[12px] text-zinc-600">正式目录已存在此预设，当前为暂缓区冗余副本。</p>
+              )}
               <div className="flex flex-wrap items-center gap-2">
+                {selectedPreset.can_promote && (
+                  <button type="button" className={TOOLBAR_BUTTON} disabled={busyAction !== null}
+                    onClick={() => setMaintenance({ kind: 'promote', keys: [selectedPreset.preset_key] })}>
+                    移入正式目录生效
+                  </button>
+                )}
+                {selectedPreset.has_active_duplicate && (
+                  <button type="button" className={TOOLBAR_BUTTON} disabled={busyAction !== null}
+                    onClick={() => setMaintenance({ kind: 'cleanup', count: 1, presetKey: selectedPreset.preset_key })}>
+                    清理此重复副本
+                  </button>
+                )}
                 {/^gal-/i.test(selectedPreset.preset_id) && (
                   <button
                     type="button"
@@ -627,6 +676,24 @@ export function CanvasPresetsPage({
             }}
           />
         </>
+      )}
+      {maintenance && (
+        <ConfirmDialog
+          open
+          title={maintenance.kind === 'cleanup' ? '清理重复副本' : '移入正式目录生效'}
+          description={maintenance.kind === 'cleanup'
+            ? `扫描发现 ${maintenance.count} 个重复副本。清理前会自动对比两份预设的贴图、3D 资产与文件数量，始终保留资产更丰富的版本并保留在正式目录。`
+            : `将把 ${maintenance.keys.length} 个前置已齐的预设移入正式目录，供游戏加载。`}
+          confirmLabel={maintenance.kind === 'cleanup' ? '清理重复副本' : '移入生效'}
+          confirmTone={maintenance.kind === 'cleanup' ? 'danger' : 'primary'}
+          busy={busyAction !== null}
+          onCancel={() => setMaintenance(null)}
+          onConfirm={() => {
+            setMaintenance(null);
+            if (maintenance.kind === 'cleanup') void onCleanupDuplicates(maintenance.presetKey);
+            else void onPromotePresets(maintenance.keys);
+          }}
+        />
       )}
     </div>
   );

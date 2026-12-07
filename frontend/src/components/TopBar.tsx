@@ -24,6 +24,8 @@ interface TopBarProps {
   onRescan: () => void;
   onLaunchGame: () => void;
   onOpenMissing: () => void;
+  updateVersion?: string | null;
+  onOpenUpdate: () => void;
 }
 
 export function TopBar({
@@ -35,6 +37,8 @@ export function TopBar({
   onRescan,
   onLaunchGame,
   onOpenMissing,
+  updateVersion,
+  onOpenUpdate,
 }: TopBarProps) {
   const batch = downloadStatus?.batch;
   const activeDownload = Boolean(downloadStatus?.running && batch);
@@ -54,6 +58,12 @@ export function TopBar({
       </div>
 
       <div className="flex items-center gap-2 shrink-0">
+        {updateVersion && (
+          <button type="button" onClick={onOpenUpdate}
+            className="h-8 rounded-full border border-zinc-200/90 bg-white px-3 text-[12px] font-medium text-zinc-700 tabular-nums hover:bg-zinc-100">
+            发现新版本 v{updateVersion}
+          </button>
+        )}
         {activeDownload && batch && (
           <button
             type="button"
