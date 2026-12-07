@@ -6,7 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import backend.updater as updater
-from backend.app import create_app
+from backend.app import APP_VERSION, create_app
 from backend.tests.test_phase1 import client, make_client, workspace  # noqa: F401
 from backend.tests.test_phase4 import _make_directory_link
 
@@ -181,7 +181,7 @@ def test_update_endpoint_cache_force_expiry_and_headers(tmp_path: Path, monkeypa
         calls.append(request)
         assert str(request.url) == updater.GITHUB_LATEST_RELEASE_URL
         assert request.headers["accept"] == "application/vnd.github+json"
-        assert request.headers["user-agent"] == "ZOIKit/0.5.1"
+        assert request.headers["user-agent"] == f"ZOIKit/{APP_VERSION}"
         return httpx.Response(200, json={
             "tag_name": f"v0.10.{len(calls)}",
             "html_url": updater.GITHUB_RELEASES_PAGE + "/tag/v0.10.1",
@@ -194,7 +194,7 @@ def test_update_endpoint_cache_force_expiry_and_headers(tmp_path: Path, monkeypa
     route = "/api/app/update-check"
     with TestClient(app) as api_client:
         first = api_client.get(route).json()
-        assert first["current_version"] == "0.5.1"
+        assert first["current_version"] == APP_VERSION
         assert first["latest_version"] == "0.10.1" and first["has_update"]
         assert first["release_notes"] == "Release notes"
         assert first["release_url"].endswith("/tag/v0.10.1")
@@ -218,7 +218,7 @@ def test_update_endpoint_handles_github_failures(tmp_path: Path, failure: str) -
             return httpx.Response(403)
         if failure == "bad-json":
             return httpx.Response(200, content=b"{")
-        tag = "bad" if failure == "bad-tag" else "v0.5.2"
+        tag = "bad" if failure == "bad-tag" else "v0.5.3"
         return httpx.Response(200, json={"tag_name": tag, "html_url": "https://github.com.example.test/releases"})
 
     app = create_app(root_dir=tmp_path, update_transport=httpx.MockTransport(release))
@@ -231,3 +231,25 @@ def test_update_endpoint_handles_github_failures(tmp_path: Path, failure: str) -
         assert result["has_update"] is True and result["error"] is None
     else:
         assert result["error"] and result["has_update"] is False
+
+
+def test_update_endpoint_falls_back_to_web_redirect_on_rate_limit(tmp_path: Path) -> None:
+    def release(request: httpx.Request) -> httpx.Response:
+        if str(request.url) == updater.GITHUB_LATEST_RELEASE_URL:
+            return httpx.Response(403, json={"message": "API rate limit exceeded"})
+        if str(request.url) == updater.GITHUB_LATEST_WEB_URL:
+            return httpx.Response(
+                302,
+                headers={"location": f"{updater.GITHUB_RELEASES_PAGE}/tag/v0.5.3"},
+            )
+        raise AssertionError(f"Unexpected URL: {request.url}")
+
+    app = create_app(root_dir=tmp_path, update_transport=httpx.MockTransport(release))
+    with TestClient(app) as api_client:
+        response = api_client.get("/api/app/update-check")
+    assert response.status_code == 200
+    result = response.json()
+    assert result["error"] is None
+    assert result["latest_version"] == "0.5.3"
+    assert result["has_update"] is True
+    assert result["release_url"] == f"{updater.GITHUB_RELEASES_PAGE}/tag/v0.5.3"

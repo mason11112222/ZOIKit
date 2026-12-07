@@ -116,7 +116,7 @@ from backend.updater import ReleaseUpdateChecker
 from backend.vault import VaultManager, _clear_readonly, _is_link, _is_safe_path_component, _remove_path
 from backend.watcher import DownloadsWatcher
 
-APP_VERSION = "0.5.1"
+APP_VERSION = "0.5.2"
 CORS_ALLOW_ORIGINS = (
     "http://127.0.0.1:5173",
     "http://localhost:5173",
